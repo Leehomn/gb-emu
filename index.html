@@ -610,7 +610,7 @@ body::before{z-index:3;opacity:.17;}body::after{z-index:1;opacity:.06;}
       </header>
 
 <div class="machine-grid">
-  <article class="tech-card reveal"><p class="tag">01 / GB</p><h3>Game Boy (DMG)</h3><p>内置 5 款开源作品：Adjustris、2048、扫雷、Tobu Tobu Girl、Gigant Golf。支持自选 .gb ROM、MBC1/3/5 与 RTC 存档。</p><a class="text-link" href="#playStage">启动下方播放器 ↓</a></article>
+  <article class="tech-card reveal"><p class="tag">01 / GB</p><h3>Game Boy (DMG)</h3><p>内置 5 款开源作品：Adjustris、2048、扫雷、Tobu Tobu Girl、Gigant Golf。支持自选 .gb ROM、MBC1/2/3/5 与 RTC 存档。</p><a class="text-link" href="#playStage">启动下方播放器 ↓</a></article>
   <article class="tech-card reveal"><p class="tag">02 / GBC</p><h3>Game Boy Color</h3><p>同一播放器载入带 CGB 标记的卡带，自动切换彩色模式。支持彩色图层、显存/工作内存分区、双倍速及普通/HBlank 显存 DMA。</p><a class="text-link" href="#playStage">载入自己的彩色卡带 ↓</a></article>
   <article class="tech-card reveal"><p class="tag">03 / GBA</p><h3>Game Boy Advance</h3><p>独立 Rust/Wasm 核心：ARM/Thumb、Mode 0–5、定时器、中断、DMA、32,768 Hz 立体声、SRAM/Flash/EEPROM，支持 .sav 导入导出与可选 16 KiB BIOS。</p><a class="text-link" href="./gba-cpu/web/">打开 GBA 播放器 ↗</a></article>
 </div>
@@ -660,6 +660,7 @@ body::before{z-index:3;opacity:.17;}body::after{z-index:1;opacity:.06;}
 <tr><td>GB</td><th scope="row">Mooneye</th><td>MBC1 <strong>13/13</strong> · MBC5 <strong>8/8</strong> · OAM DMA <strong>6/6</strong></td></tr>
 <tr><td>GB</td><th scope="row">Mealybug Tearoom</th><td>DMG 画面逐像素对比 <strong>24/24</strong></td></tr>
 <tr><td>GBC</td><th scope="row">cgb-acid2</th><td><strong>23,040 个像素</strong>与参考图一致</td></tr>
+<tr><td>GB/GBC</td><th scope="row">中文商业卡带批量验收</th><td><strong>59/59</strong> 启动并出画面（MBC1 35 · MBC2 2 · MBC3 5 · MBC5 16 · 无 MBC 1）；皮卡丘 `.gbc` 彩色渲染正确</td></tr>
 <tr><td>GBA</td><th scope="row">jsmolka ARM / Thumb</th><td>两个指令测试 ROM 均显示全部通过</td></tr>
 <tr><td>GBA</td><th scope="row">mGBA Test Suite</th><td>移位 <strong>140/140</strong> · 进借位 <strong>93/93</strong> · 长乘法 <strong>72/72</strong><br>时序 <strong>1834/2020</strong> · 内存 <strong>1506/1552</strong> · BIOS 数学 <strong>603/615</strong><br><small>使用开源替代 BIOS；仍有未通过项。</small></td></tr>
 <tr><td>GBA</td><th scope="row">NanoBoyAdvance 显存时序 ROM</th><td>背景显存 <strong>11 组</strong> · 精灵 <strong>14 组</strong> · 调色板 <strong>3 组</strong> · 显示控制 <strong>4 组</strong></td></tr>
