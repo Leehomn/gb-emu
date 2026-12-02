@@ -2,6 +2,9 @@ use crate::Fault;
 
 const FLASH_BANK_SIZE: usize = 64 * 1024;
 const SECTOR_SIZE: usize = 4096;
+// 采用 mGBA 的估值。实际耗时随 Flash 芯片而变。
+const FLASH_PROGRAM_CYCLES: u64 = 650;
+const FLASH_ERASE_CYCLES: u64 = 30_000;
 const EEPROM_WRITE_CYCLES: u64 = 108_368;
 
 pub(crate) enum CartridgeSave {
@@ -58,18 +61,18 @@ impl CartridgeSave {
         Ok(())
     }
 
-    pub(crate) fn read_byte(&self, addr: u32) -> u8 {
+    pub(crate) fn read_byte(&self, addr: u32, clock: u64) -> u8 {
         match self {
             Self::Sram(data) => data[(addr & 0x7FFF) as usize],
-            Self::Flash(flash) => flash.read(addr as u16),
+            Self::Flash(flash) => flash.read(addr as u16, clock),
             Self::Eeprom(_) => 0xFF,
         }
     }
 
-    pub(crate) fn write_byte(&mut self, addr: u32, value: u8) {
+    pub(crate) fn write_byte(&mut self, addr: u32, value: u8, clock: u64) {
         match self {
             Self::Sram(data) => data[(addr & 0x7FFF) as usize] = value,
-            Self::Flash(flash) => flash.write(addr as u16, value),
+            Self::Flash(flash) => flash.write(addr as u16, value, clock),
             Self::Eeprom(_) => {}
         }
     }
@@ -80,6 +83,12 @@ pub(crate) struct Flash {
     bank: usize,
     id_mode: bool,
     command: FlashCommand,
+    busy: Option<FlashBusy>,
+}
+
+struct FlashBusy {
+    range: std::ops::Range<usize>,
+    until: u64,
 }
 
 #[derive(Default)]
@@ -100,6 +109,7 @@ impl Flash {
             bank: 0,
             id_mode: false,
             command: FlashCommand::Idle,
+            busy: None,
         }
     }
 
@@ -107,25 +117,39 @@ impl Flash {
         self.bank = 0;
         self.id_mode = false;
         self.command = FlashCommand::Idle;
+        self.busy = None;
     }
 
-    fn read(&self, addr: u16) -> u8 {
+    fn active_operation(&self, clock: u64) -> Option<&FlashBusy> {
+        self.busy.as_ref().filter(|operation| (clock.wrapping_sub(operation.until) as i64) < 0)
+    }
+
+    fn read(&self, addr: u16, clock: u64) -> u8 {
+        let index = self.bank * FLASH_BANK_SIZE + usize::from(addr);
+        let value = self.data[index];
+        if self.active_operation(clock).is_some_and(|operation| operation.range.contains(&index)) {
+            // 忙碌时 DQ7 为最终数据最高位的反码。
+            return (value ^ 0x80) & 0x80;
+        }
         match (self.id_mode, addr) {
             (true, 0) => 0xC2,
             (true, 1) if self.data.len() == FLASH_BANK_SIZE => 0x1C,
             (true, 1) => 0x09,
-            _ => self.data[self.bank * FLASH_BANK_SIZE + usize::from(addr)],
+            _ => value,
         }
     }
 
-    fn write(&mut self, addr: u16, value: u8) {
+    fn write(&mut self, addr: u16, value: u8, clock: u64) {
         use FlashCommand::*;
 
+        if self.active_operation(clock).is_some() { return; }
+        self.busy = None;
         let command = std::mem::take(&mut self.command);
         let index = self.bank * FLASH_BANK_SIZE + usize::from(addr);
         self.command = match (command, addr, value) {
             (Program, _, _) => {
                 self.data[index] &= value;
+                self.busy = Some(FlashBusy { range: index..index + 1, until: clock.wrapping_add(FLASH_PROGRAM_CYCLES) });
                 Idle
             }
             (Bank, 0, 0..=1) if self.data.len() == 2 * FLASH_BANK_SIZE => {
@@ -137,10 +161,13 @@ impl Flash {
             (UnlockSecond { erase }, 0x2AAA, 0x55) => Unlocked { erase },
             (Unlocked { erase: true }, 0x5555, 0x10) => {
                 self.data.fill(0xFF);
+                self.busy = Some(FlashBusy { range: 0..self.data.len(), until: clock.wrapping_add(FLASH_ERASE_CYCLES) });
                 Idle
             }
             (Unlocked { erase: true }, _, 0x30) if index % SECTOR_SIZE == 0 => {
-                self.data[index..index + SECTOR_SIZE].fill(0xFF);
+                let range = index..index + SECTOR_SIZE;
+                self.data[range.clone()].fill(0xFF);
+                self.busy = Some(FlashBusy { range, until: clock.wrapping_add(FLASH_ERASE_CYCLES) });
                 Idle
             }
             (Unlocked { erase: false }, 0x5555, 0x90) => {

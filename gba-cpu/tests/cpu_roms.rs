@@ -45,7 +45,7 @@ fn hardware_rom_measures_bitmap_background_vram_stalls() {
         keys.push(1);
         let stalls = vram_stall_positions(&keys);
         println!("Mode {mode}：测量 1231 个位置，记录 {} 个等待点", stalls.len());
-        assert_eq!(stalls, (171..=1139).step_by(4).collect::<Vec<_>>(), "Mode {mode} 的等待位置有变化");
+        assert_eq!(stalls, (35..=1003).step_by(4).collect::<Vec<_>>(), "Mode {mode} 的等待位置有变化");
     }
 }
 
@@ -58,7 +58,7 @@ fn hardware_rom_measures_affine_background_vram_stalls() {
         keys.push(1);
         let stalls = vram_stall_positions(&keys);
         println!("Mode 2 {label}：测量 1231 个位置，记录 {} 个等待点", stalls.len());
-        let expected: Vec<_> = (168..1142).filter(|index| phases & (1 << (index % 4)) != 0).collect();
+        let expected: Vec<_> = (32..1006).filter(|dot| phases & (1 << (dot % 4)) != 0).collect();
         assert_eq!(stalls, expected, "Mode 2 {label} 的等待位置有变化");
     }
 }
@@ -82,9 +82,9 @@ fn hardware_rom_measures_text_background_vram_stalls() {
         println!("Mode 0 {label} scroll={scroll}：测量 1231 个位置，记录 {} 个等待点", stalls.len());
         let mut expected = Vec::new();
         for map in (first_map..=last_map).step_by(32) {
-            expected.push(map + 136);
+            expected.push(map);
             if map < 1004 {
-                expected.extend(data_offsets.iter().map(|offset| map + offset + 136));
+                expected.extend(data_offsets.iter().map(|offset| map + offset));
             }
         }
         assert_eq!(stalls.len(), expected.len(), "Mode 0 {label} scroll={scroll}");
@@ -98,8 +98,8 @@ fn hardware_rom_measures_text_background_vram_stalls() {
 #[ignore = "需下载公开显存时序测试 ROM 和开源替代 BIOS，见 README"]
 fn hardware_rom_measures_sprite_bus_stalls() {
     let oam: Vec<_> = [40, 42, 44, 58, 60, 74, 76].into_iter()
-        .chain((90..=336).step_by(2)).map(|dot| dot + 136).collect();
-    let vram: Vec<_> = (44..=90).step_by(2).map(|dot| dot + 136).collect();
+        .chain((90..=336).step_by(2)).collect();
+    let vram: Vec<_> = (44..=90).step_by(2).collect();
     for (option, expected) in [&oam, &vram, &oam, &vram].into_iter().enumerate() {
         let mut keys = vec![1 << 7; 6];
         keys.push(1);
@@ -125,17 +125,17 @@ fn hardware_rom_measures_affine_and_clipped_sprite_stalls() {
         // 全精灵扫描会跨过行边界，探针在前一行末尾也能遇到争用。
         assert!(stalls.iter().all(|dot| dot % 2 == 0), "精灵测试 {option}");
         if option == 4 || option == 6 {
-            assert_eq!(&stalls[..6], &[176, 178, 180, 182, 184, 186]);
+            assert_eq!(&stalls[..6], &[40, 42, 44, 46, 48, 50]);
             assert_eq!(stalls.len(), 143);
         }
         if option == 5 || option == 7 {
             assert_eq!(stalls.len(), if option == 5 { 48 } else { 96 });
         }
         if option == 9 {
-            assert!(stalls.last().unwrap() < &(1004 + 136));
+            assert!(stalls.last().unwrap() < &1004);
         }
         if option == 11 {
-            assert!(stalls.last().unwrap() >= &(1006 + 136));
+            assert!(stalls.last().unwrap() >= &1006);
         }
     }
 }
@@ -143,12 +143,12 @@ fn hardware_rom_measures_affine_and_clipped_sprite_stalls() {
 #[test]
 #[ignore = "需下载公开显存时序测试 ROM 和开源替代 BIOS，见 README"]
 fn hardware_rom_measures_display_control_latch() {
-    // ROM 读到的计时包含 CPU 轮询。内部周期与 DMA 重叠也会改变后续传输的起始点。
+    // ROM 读到的计时包含 CPU 轮询。HALT 唤醒和内部周期会改变 DMA 的行内起点。
     // 这些数值是当前模拟器的回归基线，逐拍显存争用由其他 ROM 用例单独校验。
     for (option, expected) in [
-        (0, [275, 275, 414, 275]),
-        (1, [275, 275, 411, 278]),
-        (2, [527, 526, 527, 275]),
+        (0, [275, 275, 422, 275]),
+        (1, [275, 275, 419, 278]),
+        (2, [527, 527, 527, 275]),
         (3, [526, 526, 527, 530]),
     ] {
         let mut keys = vec![1 << 7; 7];
@@ -173,9 +173,9 @@ fn hardware_rom_measures_display_control_latch() {
 #[ignore = "需下载公开显存时序测试 ROM 和开源替代 BIOS，见 README"]
 fn hardware_rom_measures_palette_bus_stalls() {
     for (option, expected) in [
-        (0, (183..=1139).step_by(4).collect::<Vec<_>>()),
+        (0, (47..=1003).step_by(4).collect::<Vec<_>>()),
         (9, Vec::new()),
-        (10, (185..=1141).step_by(4).collect::<Vec<_>>()),
+        (10, (49..=1005).step_by(4).collect::<Vec<_>>()),
     ] {
         let mut keys = vec![1 << 7; 5];
         keys.push(1);
@@ -188,7 +188,7 @@ fn hardware_rom_measures_palette_bus_stalls() {
     }
 }
 
-fn vram_stall_positions(keys: &[u16]) -> Vec<usize> {
+fn vram_stall_positions(keys: &[u16]) -> Vec<i32> {
     let (mut cpu, mut bus) = start_video_timing_rom(keys);
     for _ in 0..1400 {
         if bus.sram()[1230] <= 1 { break; }
@@ -196,8 +196,12 @@ fn vram_stall_positions(keys: &[u16]) -> Vec<usize> {
     }
     let result = &bus.sram()[..1231];
     assert!(result.iter().all(|&bit| bit <= 1), "显存测试未导出完整结果，PC={:08X}", cpu.pc());
-    // ROM 的横坐标从 IRQ 探针起算，比显示扫描线的拍号晚 136 拍。
-    result.iter().enumerate().filter_map(|(index, &bit)| (bit == 1).then_some(index)).collect()
+    // 探针随 HBlank IRQ 启动。第 139 个索引对应目标扫描线第 0 拍。
+    // 负拍号表示访问还在上一行。
+    const PROBE_LINE_START: i32 = 139;
+    result.iter().enumerate()
+        .filter_map(|(index, &bit)| (bit == 1).then_some(index as i32 - PROBE_LINE_START))
+        .collect()
 }
 
 fn start_video_timing_rom(keys: &[u16]) -> (Cpu, Bus) {
@@ -247,6 +251,23 @@ fn mgba_memory_and_bios_scores() {
     ] {
         let (passes, total) = suite_result(index, name);
         assert_eq!(total, expected_total);
+        println!("{name} {passes}/{total}");
+        assert!(passes >= minimum, "{name} 分数低于已验证基线");
+    }
+}
+
+#[test]
+#[ignore = "需下载公开测试 ROM 和开源替代 BIOS，见 README"]
+fn mgba_peripheral_and_edge_case_scores() {
+    for (index, name, minimum, expected_total) in [
+        (1, "I/O read tests", 104, 130),
+        (3, "Timer count-up tests", 920, 936),
+        (4, "Timer IRQ tests", 90, 90),
+        (9, "DMA tests", 1244, 1244),
+        (12, "Misc. edge case tests", 10, 12),
+    ] {
+        let (passes, total) = suite_result(index, name);
+        assert_eq!(total, expected_total, "{name}");
         println!("{name} {passes}/{total}");
         assert!(passes >= minimum, "{name} 分数低于已验证基线");
     }

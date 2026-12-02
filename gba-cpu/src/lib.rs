@@ -313,9 +313,7 @@ impl Bus {
                 self.hw.update_keys(self.keyinput);
             }
             0x0400_0204 => {
-                if self.hw.waitcnt != value & 0x5FFF {
-                    self.gamepak_prefetch = cpu_bus::GamePakPrefetch::default();
-                }
+                self.gamepak_prefetch.apply_waitcnt_change(self.hw.waitcnt ^ value);
                 self.hw.write(addr, value);
             }
             _ => return self.hw.write(addr, value),
@@ -395,7 +393,7 @@ impl Bus {
 
     pub fn read_byte(&self, addr: u32) -> Result<u8, Fault> {
         if (0x0E00_0000..0x1000_0000).contains(&addr) {
-            return Ok(self.cartridge_save.read_byte(addr));
+            return Ok(self.cartridge_save.read_byte(addr, self.hw.clock()));
         }
         if let Some(value) = self.io_read(addr & !1) {
             return Ok((value >> ((addr & 1) * 8)) as u8);
@@ -407,7 +405,7 @@ impl Bus {
         match addr {
             RAM_START..=0x02FF_FFFF => self.ram[(addr as usize) & (RAM_SIZE - 1)] = value,
             0x0300_0000..=0x03FF_FFFF => self.iwram[(addr & 0x7FFF) as usize] = value,
-            0x0E00_0000..=0x0FFF_FFFF => self.cartridge_save.write_byte(addr, value),
+            0x0E00_0000..=0x0FFF_FFFF => self.cartridge_save.write_byte(addr, value, self.hw.clock()),
             DISPLAY_CONTROL..=0x0400_0003 | BG_CONTROL_START..=0x0400_004D
                 | BLDCNT..=0x0400_0055 => {
                 let half = addr & !1;
@@ -1026,13 +1024,16 @@ impl Cpu {
         }
         let pc = self.pc();
         let width = self.instruction_width();
+        let pipeline = self.pipeline.filter(|pipe| pipe.pc == pc && pipe.width == width);
         if !self.irq_masked && bus.bios.is_some() && bus.hw.irq_pending() {
-            bus.clock_fetch(pc.wrapping_add(2 * width), width, true)?;
+            // 异常前还有一次取指。上一条指令访问数据后，这次取指失去顺序访问状态。
+            let sequential = pipeline.is_none_or(|pipe| pipe.next_fetch_sequential);
+            bus.clock_irq_fetch(pc.wrapping_add(2 * width), width, sequential)?;
             self.regs[15] = self.enter_exception(0x12, 0x18, pc.wrapping_add(4));
             self.pipeline = Some(bus.refill_pipeline(self.pc(), 4)?);
             return Ok(());
         }
-        let pipeline = match self.pipeline.filter(|pipe| pipe.pc == pc && pipe.width == width) {
+        let pipeline = match pipeline {
             Some(pipeline) => pipeline,
             None if pc == 0 && bus.bios.is_some() => bus.refill_pipeline(pc, width)?,
             None => bus.seed_pipeline(pc, width),

@@ -140,6 +140,22 @@ fn gamepak_mirrors_and_waitcnt_apply_to_word_fetches() {
 }
 
 #[test]
+fn waitcnt_only_discards_prefetch_when_its_rom_timing_changes() {
+    for (new_waitcnt, fetch_cycles) in [(0x4003, 1), (0x4080, 1), (0x4010, 4), (0x0000, 6)] {
+        let mut bus = Bus::new(&[0xE1A0_0000; 5]);
+        bus.write_half(0x0400_0204, 0x4000).unwrap();
+        start_cycle_counter(&mut bus);
+        let mut cpu = Cpu::new();
+        cpu.step(&mut bus).unwrap();
+        bus.advance(6).unwrap(); // 两个已完成的预取半字。
+        bus.write_half(0x0400_0204, new_waitcnt).unwrap();
+        let before = timer(&mut bus);
+        cpu.step(&mut bus).unwrap();
+        assert_eq!(timer(&mut bus) - before, fetch_cycles, "WAITCNT={new_waitcnt:04X}");
+    }
+}
+
+#[test]
 fn halt_waits_for_enabled_interrupt_even_with_ime_clear() {
     let mut bus = Bus::new(&[0xEF02_0000, 0xE3A0_0042]);
     bus.write_half(0x0400_0200, 8).unwrap();
@@ -152,8 +168,41 @@ fn halt_waits_for_enabled_interrupt_even_with_ime_clear() {
         cpu.step(&mut bus).unwrap();
     }
     assert_ne!(bus.read_half(0x0400_0202).unwrap() & 8, 0);
+    for _ in 0..7 {
+        cpu.step(&mut bus).unwrap();
+        assert_eq!(cpu.pc(), ROM_START + 4);
+    }
     cpu.step(&mut bus).unwrap();
     assert_eq!(cpu.regs[0], 0x42);
+}
+
+#[test]
+fn halt_wakes_when_irq_signal_is_ready_even_if_ime_is_clear() {
+    for ime in [0, 1] {
+        let mut bus = Bus::new(&[]);
+        bus.load_bios(vec![0; 0x4000]).unwrap();
+        bus.write_word(IWRAM, 0xE3A0_0042).unwrap(); // MOV r0, #0x42。
+        bus.write_half(0x0400_0200, 8).unwrap();
+        bus.write_half(0x0400_0208, ime).unwrap();
+        bus.write_byte(0x0400_0301, 0).unwrap();
+        bus.write_word(TIMER, 0x00C0_FFFF).unwrap();
+        bus.advance(2).unwrap();
+        bus.write_half(TIMER + 2, 0).unwrap();
+        assert_eq!(bus.read_half(0x0400_0202), Ok(8));
+
+        let mut cpu = Cpu::new();
+        cpu.regs[15] = IWRAM;
+        for _ in 0..7 {
+            cpu.step(&mut bus).unwrap();
+            assert_eq!((cpu.pc(), cpu.regs[0]), (IWRAM, 0), "IME={ime}");
+        }
+        cpu.step(&mut bus).unwrap();
+        if ime == 0 {
+            assert_eq!((cpu.pc(), cpu.regs[0]), (IWRAM + 4, 0x42));
+        } else {
+            assert_eq!((cpu.pc(), cpu.regs[0], cpu.regs[14]), (0x18, 0, IWRAM + 4));
+        }
+    }
 }
 
 #[test]
@@ -303,7 +352,7 @@ fn multiply_long_exposes_arm7_hardware_carry() {
 }
 
 #[test]
-fn timer_irq_reaches_cpu_after_seven_cycles() {
+fn timer_irq_reaches_running_cpu_after_four_cycles() {
     let mut bus = Bus::new(&[]);
     bus.load_bios(vec![0; 0x4000]).unwrap();
     for pc in (IWRAM..IWRAM + 40).step_by(4) {
@@ -316,13 +365,69 @@ fn timer_irq_reaches_cpu_after_seven_cycles() {
     bus.write_half(TIMER + 2, 0).unwrap();
     let mut cpu = Cpu::new();
     cpu.regs[15] = IWRAM;
-    for index in 1..=7 {
+    for index in 1..=4 {
         cpu.step(&mut bus).unwrap();
         assert_eq!(cpu.pc(), IWRAM + index * 4);
     }
     cpu.step(&mut bus).unwrap();
     assert_eq!(cpu.pc(), 0x18);
-    assert_eq!(cpu.regs[14], IWRAM + 32);
+    assert_eq!(cpu.regs[14], IWRAM + 20);
+}
+
+#[test]
+fn irq_fetch_respects_the_cartridge_bus_state_after_the_last_instruction() {
+    for (opcode, data, waitcnt, entry_cycles) in [
+        (0xE1A0_0000, IWRAM, 0, 8), // NOP，卡带取指连续。
+        (0xE5D1_2000, IWRAM, 0, 10), // LDRB r2,[r1]，数据读取打断取指。
+        (0xE5D1_2000, IWRAM, 0x4000, 6), // 片内数据读取期间可继续预取。
+        (0xE5D1_2000, ROM_START, 0x4000, 10), // 读取卡带数据会占用预取总线。
+    ] {
+        let mut bus = Bus::new(&[opcode, 0xE1A0_0000, 0xE1A0_0000, 0xE1A0_0000]);
+        bus.load_bios(vec![0; 0x4000]).unwrap();
+        bus.write_half(0x0400_0204, waitcnt).unwrap();
+        bus.write_half(0x0400_0200, 1 << 4).unwrap();
+        bus.write_half(0x0400_0208, 1).unwrap();
+        start_cycle_counter(&mut bus);
+        bus.write_word(TIMER + 4, 0x00C0_FFFF).unwrap();
+        let mut cpu = Cpu::new();
+        cpu.regs[1] = data;
+        cpu.step(&mut bus).unwrap();
+        assert_eq!(cpu.pc(), ROM_START + 4);
+        let before_irq = timer(&mut bus);
+        cpu.step(&mut bus).unwrap();
+        assert_eq!((cpu.pc(), cpu.regs[14]), (0x18, ROM_START + 8));
+        assert_eq!(timer(&mut bus) - before_irq, entry_cycles,
+            "opcode={opcode:08X}, data={data:08X}, WAITCNT={waitcnt:04X}");
+    }
+}
+
+#[test]
+fn enabling_ime_does_not_deliver_an_already_pending_irq_immediately() {
+    let mut bus = Bus::new(&[]);
+    bus.load_bios(vec![0; 0x4000]).unwrap();
+    bus.write_word(IWRAM, 0xE1C1_00B0).unwrap(); // STRH r0,[r1]。
+    for pc in (IWRAM + 4..IWRAM + 20).step_by(4) {
+        bus.write_word(pc, 0xE1A0_0000).unwrap(); // NOP。
+    }
+    bus.write_half(0x0400_0200, 8).unwrap();
+    bus.write_word(TIMER, 0x00C0_FFFF).unwrap();
+    bus.advance(2).unwrap();
+    bus.write_half(TIMER + 2, 0).unwrap();
+    bus.advance(10).unwrap();
+    assert_eq!(bus.read_half(0x0400_0202), Ok(8));
+
+    let mut cpu = Cpu::new();
+    cpu.regs[15] = IWRAM;
+    cpu.regs[0] = 1;
+    cpu.regs[1] = 0x0400_0208;
+    cpu.step(&mut bus).unwrap();
+    assert_eq!(bus.read_half(0x0400_0208), Ok(1));
+    for index in 2..=4 {
+        cpu.step(&mut bus).unwrap();
+        assert_eq!(cpu.pc(), IWRAM + index * 4);
+    }
+    cpu.step(&mut bus).unwrap();
+    assert_eq!((cpu.pc(), cpu.regs[14]), (0x18, IWRAM + 20));
 }
 
 #[test]

@@ -33,6 +33,55 @@ fn timer_overflows_cascade_and_request_interrupt() {
 }
 
 #[test]
+fn timer_reload_writes_preserve_the_running_and_stopped_counter() {
+    for address in (0x0400_0100..=0x0400_010C).step_by(4) {
+        let mut bus = Bus::new(&[]);
+        bus.write_half(address, 0xFFFE).unwrap();
+        assert_eq!(bus.read_half(address), Ok(0));
+        bus.write_half(address + 2, 0x80).unwrap();
+        bus.advance(2).unwrap();
+        assert_eq!(bus.read_half(address), Ok(0xFFFF));
+
+        bus.write_word(address, 0x0080_1234).unwrap();
+        assert_eq!(bus.read_half(address), Ok(0xFFFF));
+        bus.advance(1).unwrap();
+        assert_eq!(bus.read_half(address), Ok(0x1234));
+
+        bus.write_half(address + 2, 0).unwrap();
+        bus.write_half(address, 0xABCD).unwrap();
+        bus.advance(8).unwrap();
+        assert_eq!(bus.read_half(address), Ok(0x1234));
+        bus.write_half(address + 2, 0x80).unwrap();
+        bus.advance(1).unwrap();
+        assert_eq!(bus.read_half(address), Ok(0xABCD));
+    }
+}
+
+#[test]
+fn timers_share_the_system_clock_divider() {
+    for (frequency, divisor) in [(1, 64), (2, 256), (3, 1024)] {
+        let mut bus = Bus::new(&[]);
+        bus.advance(11).unwrap();
+        bus.write_half(0x0400_0102, 0x80 | frequency).unwrap();
+        bus.advance(divisor - 13).unwrap();
+        bus.write_half(0x0400_0106, 0x80 | frequency).unwrap();
+        bus.advance(1).unwrap();
+        assert_eq!(bus.read_half(0x0400_0100), Ok(0));
+        assert_eq!(bus.read_half(0x0400_0104), Ok(0));
+        bus.advance(1).unwrap();
+        assert_eq!(bus.read_half(0x0400_0100), Ok(1));
+        assert_eq!(bus.read_half(0x0400_0104), Ok(1));
+
+        bus.write_half(0x0400_0106, 0).unwrap();
+        bus.advance(divisor - 2).unwrap();
+        bus.write_half(0x0400_0106, 0x80 | frequency).unwrap();
+        bus.advance(2).unwrap();
+        assert_eq!(bus.read_half(0x0400_0100), Ok(2));
+        assert_eq!(bus.read_half(0x0400_0104), Ok(1));
+    }
+}
+
+#[test]
 fn vblank_starts_dma_and_sets_both_interrupt_flags() {
     let mut bus = Bus::new(&[]);
     bus.write_word(RAM_START, 0x7C00_001F).unwrap();
@@ -389,6 +438,39 @@ fn gamepak_dma_uses_waitcnt_for_first_and_sequential_reads() {
     assert_eq!(bus.read_word(0x0300_0100), Ok(0x0000_1234));
     bus.advance(1).unwrap();
     assert_eq!(bus.read_word(0x0300_0100), Ok(0xBEEF_1234));
+}
+
+#[test]
+fn dma_increments_rom_sources_but_honors_work_ram_source_modes() {
+    const IWRAM: u32 = 0x0300_0000;
+    const DEST: u32 = IWRAM + 0x100;
+    const DATA: [u32; 3] = [0x2222_1111, 0x4444_3333, 0x6666_5555];
+
+    for (channel, word) in [(1, false), (2, true), (3, false), (3, true)] {
+        let dma = 0x0400_00B0 + 12 * channel;
+        for (region, mode, expected) in [
+            (ROM_START, 1, [DATA[1], DATA[2]]),
+            (ROM_START, 2, [DATA[1], DATA[2]]),
+            (IWRAM, 1, [DATA[1], DATA[0]]),
+            (IWRAM, 2, [DATA[1], DATA[1]]),
+        ] {
+            let mut bus = Bus::new(&DATA);
+            for (index, value) in DATA.into_iter().enumerate() {
+                bus.write_word(IWRAM + index as u32 * 4, value).unwrap();
+            }
+            let units = if word { 2 } else { 4 };
+            bus.write_word(dma, region + 4).unwrap();
+            bus.write_word(dma + 4, DEST).unwrap();
+            bus.write_word(dma + 8, 0x8000_0000 | (u32::from(word) << 26) | (mode << 23) | units).unwrap();
+            bus.advance(100).unwrap();
+
+            let expected = if word || region == ROM_START { expected }
+                else if mode == 1 { [0x2222_3333, 0x0000_1111] }
+                else { [0x3333_3333; 2] };
+            assert_eq!([bus.read_word(DEST).unwrap(), bus.read_word(DEST + 4).unwrap()],
+                expected, "DMA{channel}，32 位={word}，源地址区={region:08X}，模式={mode}");
+        }
+    }
 }
 
 #[test]

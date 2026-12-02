@@ -32,7 +32,7 @@ cargo test --offline --locked
 
 桌面窗口每次只传入按键状态并显示画面。自制 ARM 程序读取 `KEYINPUT`（地址 `0x04000130`），通过 `TST` 判断按键并决定新位置，再用 `STR` 擦掉旧方块、画出新方块。自动测试检查四个方向、松开按键和屏幕边界。每次窗口刷新对应一轮演示程序循环。普通卡带按硬件的扫描线事件推进整帧。
 
-尚待完善的功能包括图块与精灵数据的逐拍锁存、卡带访存边界、音频 PWM 与精确混音、Flash 写入和擦除耗时，以及更多卡带的兼容性。位图模式下，映射到背景区域的部分精灵显存镜像读取为零，写入会被忽略。
+尚待完善的功能包括图块与精灵数据的逐拍锁存、卡带访存边界、音频 PWM 与精确混音、各型号 Flash 的实机计时，以及更多卡带的兼容性。位图模式下，映射到背景区域的部分精灵显存镜像读取为零，写入会被忽略。
 
 ## 本地网页播放器
 
@@ -46,7 +46,7 @@ python -X utf8 -m http.server 8766 --bind 127.0.0.1 --directory web
 
 选择本地 `.gba` 文件开始运行，按「开启声音」播放。可以通过键盘或屏幕按键操作。需要 BIOS 的卡带可先选择自备的 16 KiB BIOS，再载入卡带。网页在本机执行 ROM，存档按 ROM 内容隔离，刷新后重新选择同一份卡带即可恢复。可手动导出 `.sav`，导入有效存档后会重新启动当前卡带。
 
-桌面版在 ROM 旁读取 `游戏.gba.sav`。关窗、按 Esc 或模拟器报告运行错误时，若存档有变化，会先写临时文件再替换旧存档。Flash 和 EEPROM 根据 ROM 内的常见存档库标识识别。缺少标识时沿用 SRAM。Flash 当前模拟两种 Macronix 容量，编程和擦除即时完成。桌面版已接入画面、按键和存档，立体声播放由网页版提供。
+桌面版在 ROM 旁读取 `游戏.gba.sav`。关窗、按 Esc 或模拟器报告运行错误时，若存档有变化，会先写临时文件再替换旧存档。Flash 和 EEPROM 根据 ROM 内的常见存档库标识识别。缺少标识时沿用 SRAM。Flash 模拟两种 Macronix 容量，字节编程和擦除期间可轮询 DQ7 忙碌状态。桌面版已接入画面、按键和存档，立体声播放由网页版提供。
 
 安装 Playwright 及其 Chromium 后，可运行 `node tests/web_player.cjs`。测试使用自制 ROM 验证画面、按键、非静音采样、导出和刷新后恢复。
 
@@ -75,6 +75,12 @@ cargo run --release --offline --locked -- --rom target/jsmolka/thumb.gba 204000 
 ## CPU 时序和 BIOS 验收
 
 从复位向量运行 [Cult-of-GBA 开源替代 BIOS](https://github.com/Cult-of-GBA/BIOS/tree/a30e9a96df083628b650724b7d4d7112b4070b98)，启动 [mGBA 测试套件](https://github.com/mgba-emu/suite)。移位 **140/140**、进借位 **93/93**、长乘法 **72/72**，时序 **1834/2020**，内存 **1506/1552**。剩余差异见 [路线图](ROADMAP.md)。
+
+四个定时器共用系统分频，启停不会重置分频相位。当前分别建模运行中的 IRQ 请求、HALT 唤醒与 IME 传播延迟。用 Cult-of-GBA BIOS 跑 mGBA，定时器计数为 **936/936**、定时器 IRQ 为 **90/90**、DMA 为 **1244/1244**、I/O 读取为 **104/130**、其他边界为 **10/12**。 [定时器硬件笔记](https://nba-emu.github.io/hw-docs/timers.html) · [IRQ 传播参考](https://github.com/nba-emu/NanoBoyAdvance/blob/master/src/nba/src/hw/irq/irq.cc)
+
+读定时器低半字会得到当前计数，停止后会得到冻结的计数。写入低半字设置重载值，在下一次溢出或从停止切换到运行时生效。 [GBATEK 定时器寄存器](https://mgba-emu.github.io/gbatek/#gba-timers)
+
+CPU 进入 IRQ 前会按总线状态计入最后一次取指的耗时。有可用的卡带预取时，这次取指也可以消耗预取数据。独立 IRQ 延迟 ROM 的片内工作内存、片外工作内存和卡带 ROM 三项分别测得 **92、112、120 拍**，均通过。 [IRQ 延迟测试 ROM](https://github.com/nba-emu/hw-test/tree/master/irq/irq-delay)
 
 + 开源替代 BIOS 保存为 `target/cult-gba-bios.bin`，SHA-256 为 `61af6e8c2db6cf24aa6924e8133f6a50833158fca33ff08ea5e11e1a06e132f2`。
 + [预编译测试 ROM](https://raw.githubusercontent.com/Asphaltian/sgba/main/Assets/roms/suite.gba) 保存为 `target/mgba-suite.gba`，本次运行的 SHA-256 为 `c8f9846058af9472c321000900ceb57e14fb42ca05d77b17eb7cbe8736c85512`。

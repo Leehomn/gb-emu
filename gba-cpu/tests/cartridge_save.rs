@@ -25,13 +25,44 @@ fn flash_commands_select_identification_and_program_bytes() {
 
     flash_command(&mut bus, 0xA0);
     bus.write_byte(BACKUP + 0x789, 0x45).unwrap();
+    assert_eq!(bus.read_byte(BACKUP + 0x789), Ok(0x80));
+    assert_eq!(bus.read_byte(BACKUP + 0x788), Ok(0xFF));
+    flash_command(&mut bus, 0xA0);
+    bus.write_byte(BACKUP + 0x788, 0).unwrap();
+    bus.advance(649).unwrap();
+    assert_eq!(bus.read_byte(BACKUP + 0x789), Ok(0x80));
+    bus.advance(1).unwrap();
+    assert_eq!(bus.read_byte(BACKUP + 0x789), Ok(0x45));
+    assert_eq!(bus.read_byte(BACKUP + 0x788), Ok(0xFF));
     flash_command(&mut bus, 0xA0);
     bus.write_byte(BACKUP + 0x789, 0xC3).unwrap();
+    bus.advance(650).unwrap();
     assert_eq!(bus.read_byte(BACKUP + 0x789).unwrap(), 0x41);
     let mut restarted = Bus::from_rom(rom).unwrap();
     assert_eq!(restarted.restore_save(&[0; 10]), Err(Fault::InvalidSaveSize(10)));
     restarted.restore_save(bus.save_data()).unwrap();
     assert_eq!(restarted.read_byte(BACKUP + 0x789).unwrap(), 0x41);
+}
+
+#[test]
+fn cpu_polls_flash_until_programming_finishes() {
+    let mut bus = Bus::from_rom(b"FLASH512_V130".to_vec()).unwrap();
+    bus.write_word(IWRAM, 0xE5C1_0000).unwrap(); // STRB r0, [r1]。
+    bus.write_word(IWRAM + 4, 0xE5D1_2000).unwrap(); // LDRB r2, [r1]。
+    bus.write_word(IWRAM + 8, 0xE5D1_2000).unwrap();
+    let mut cpu = Cpu::new();
+    cpu.regs[15] = IWRAM;
+    cpu.regs[0] = 0xC5;
+    cpu.regs[1] = BACKUP + 0x789;
+    flash_command(&mut bus, 0xA0);
+
+    cpu.step(&mut bus).unwrap();
+    cpu.step(&mut bus).unwrap();
+    assert_eq!(cpu.regs[2], 0);
+    assert_eq!(bus.save_data()[0x789], 0xC5);
+    bus.advance(650).unwrap();
+    cpu.step(&mut bus).unwrap();
+    assert_eq!(cpu.regs[2], 0xC5);
 }
 
 #[test]
@@ -43,6 +74,7 @@ fn flash128k_erases_selected_sector_or_the_entire_chip() {
         for offset in [0x1200, 0x2200] {
             flash_command(&mut bus, 0xA0);
             bus.write_byte(BACKUP + offset, 0x10 + bank).unwrap();
+            bus.advance(650).unwrap();
         }
     }
     assert_eq!(bus.save_data().len(), 128 * 1024);
@@ -50,6 +82,11 @@ fn flash128k_erases_selected_sector_or_the_entire_chip() {
     bus.write_byte(BACKUP + 0x5555, 0xAA).unwrap();
     bus.write_byte(BACKUP + 0x2AAA, 0x55).unwrap();
     bus.write_byte(BACKUP + 0x1000, 0x30).unwrap();
+    assert_eq!(bus.read_byte(BACKUP + 0x1200), Ok(0));
+    assert_eq!(bus.read_byte(BACKUP + 0x2200), Ok(0x11));
+    bus.advance(29_999).unwrap();
+    assert_eq!(bus.read_byte(BACKUP + 0x1200), Ok(0));
+    bus.advance(1).unwrap();
     assert_eq!(bus.read_byte(BACKUP + 0x1200).unwrap(), 0xFF);
     assert_eq!(bus.read_byte(BACKUP + 0x2200).unwrap(), 0x11);
     flash_command(&mut bus, 0xB0);
@@ -57,7 +94,12 @@ fn flash128k_erases_selected_sector_or_the_entire_chip() {
     assert_eq!(bus.read_byte(BACKUP + 0x1200).unwrap(), 0x10);
     flash_command(&mut bus, 0x80);
     flash_command(&mut bus, 0x10);
+    assert_eq!(bus.read_byte(BACKUP), Ok(0));
     assert!(bus.save_data().iter().all(|&byte| byte == 0xFF));
+    bus.advance(29_999).unwrap();
+    assert_eq!(bus.read_byte(BACKUP + 0x2200), Ok(0));
+    bus.advance(1).unwrap();
+    assert_eq!(bus.read_byte(BACKUP + 0x2200), Ok(0xFF));
 }
 
 fn dma_halfwords(bus: &mut Bus, source: u32, dest: u32, count: u16) {

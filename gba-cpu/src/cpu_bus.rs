@@ -5,6 +5,7 @@ pub(crate) struct Pipeline {
     pub pc: u32,
     pub width: u32,
     pub words: [Option<u32>; 2],
+    pub next_fetch_sequential: bool,
 }
 
 #[derive(Default)]
@@ -12,6 +13,22 @@ pub(crate) struct GamePakPrefetch {
     next: u32,
     ready: u32,
     partial: u32,
+}
+
+impl GamePakPrefetch {
+    pub(crate) fn apply_waitcnt_change(&mut self, changed: u16) {
+        let rom_wait_changed = |address: u32| {
+            if !gamepak_rom(address) { return false; }
+            let region = (address >> 25) - 4;
+            changed & (7 << (2 + region * 3)) != 0
+        };
+        // 存档等待和其他 ROM 区的等待设置不会影响当前预取。
+        if changed & 0x4000 != 0 || rom_wait_changed(self.next)
+            || rom_wait_changed(self.next + self.ready * 2)
+        {
+            *self = Self::default();
+        }
+    }
 }
 
 pub(crate) fn gamepak_rom(addr: u32) -> bool {
@@ -135,6 +152,13 @@ impl Bus {
         Ok(self.sample_opcode(addr, width))
     }
 
+    pub(crate) fn clock_irq_fetch(&mut self, addr: u32, width: u32, sequential: bool) -> Result<(), Fault> {
+        // 片内数据访问期间，卡带预取仍可继续。丢弃的取指也能消费它。
+        let prefetch_continues = self.hw.waitcnt & 0x4000 != 0 && self.gamepak_prefetch.next == addr;
+        self.clock_fetch(addr, width, sequential || prefetch_continues)?;
+        Ok(())
+    }
+
     fn sample_opcode(&mut self, addr: u32, width: u32) -> Option<u32> {
         let word = if width == 2 { self.fetch_thumb(addr).ok().map(u32::from) }
             else { self.read_word(addr).ok() };
@@ -149,7 +173,7 @@ impl Bus {
         self.gamepak_prefetch = GamePakPrefetch::default();
         let first = self.sample_opcode(pc, width);
         let second = self.sample_opcode(pc.wrapping_add(width), width);
-        Pipeline { pc, width, words: [first, second] }
+        Pipeline { pc, width, words: [first, second], next_fetch_sequential: true }
     }
 
     pub(crate) fn refill_pipeline(&mut self, pc: u32, width: u32) -> Result<Pipeline, Fault> {
@@ -157,7 +181,7 @@ impl Bus {
         self.gamepak_prefetch = GamePakPrefetch::default();
         let first = self.clock_fetch(pc, width, false)?;
         let second = self.clock_fetch(pc.wrapping_add(width), width, true)?;
-        Ok(Pipeline { pc, width, words: [first, second] })
+        Ok(Pipeline { pc, width, words: [first, second], next_fetch_sequential: true })
     }
 }
 
@@ -223,7 +247,12 @@ impl<'a> CpuBus<'a> {
         if self.jumped || width != self.width || next != self.pc.wrapping_add(width) {
             self.bus.refill_pipeline(next, width)
         } else {
-            Ok(Pipeline { pc: next, width, words: [self.decoded, self.fetched] })
+            Ok(Pipeline {
+                pc: next,
+                width,
+                words: [self.decoded, self.fetched],
+                next_fetch_sequential: self.previous_data.is_none(),
+            })
         }
     }
 

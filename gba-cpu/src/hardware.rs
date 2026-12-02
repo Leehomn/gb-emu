@@ -11,7 +11,9 @@ const FRAME_LINES: u16 = 228;
 const DISPLAY_DMA_FIRST_LINE: u16 = 2;
 const DISPLAY_DMA_END_LINE: u16 = VISIBLE_LINES + DISPLAY_DMA_FIRST_LINE;
 const PRESCALERS: [u16; 4] = [1, 64, 256, 1024];
-const IRQ_DELAY: u8 = 7;
+const IRQ_REQUEST_DELAY: u8 = 4;
+const HALT_WAKE_DELAY: u8 = 7;
+const IME_IRQ_DELAY: u32 = 3;
 const DMA_START_DELAY: u64 = 2;
 const DMA_FINISH_DELAY: u32 = 2;
 const SPRITE_START: u16 = 40;
@@ -157,7 +159,6 @@ pub(crate) struct Timer {
     reload: u16,
     count: u16,
     control: u16,
-    phase: u16,
     starting: bool,
 }
 
@@ -211,7 +212,9 @@ pub(crate) struct Hardware {
     enable: u16,
     flags: u16,
     master: bool,
+    master_history: u8,
     irq_age: u8,
+    prescaled_irq_edge: bool,
     pub(crate) waitcnt: u16,
     pub(crate) power: PowerMode,
     post_boot: u16,
@@ -279,7 +282,9 @@ impl Hardware {
     }
 
     pub(crate) fn irq_pending(&self) -> bool {
-        self.master && self.enable & self.flags != 0 && self.irq_age >= IRQ_DELAY
+        self.master_history & (1 << (IME_IRQ_DELAY - 1)) != 0
+            && self.enable & self.flags != 0
+            && self.irq_age + u8::from(self.prescaled_irq_edge) >= IRQ_REQUEST_DELAY
     }
 
     pub(crate) fn set_power(&mut self, control: u8) {
@@ -305,11 +310,11 @@ impl Hardware {
     }
 
     pub(crate) fn wake_cpu(&mut self) {
-        let enabled = self.enable & self.flags;
         let wake = match self.power {
             PowerMode::Running => false,
-            PowerMode::Halt => enabled != 0,
-            PowerMode::Stop => enabled & 0x3080 != 0,
+            // HALT 等中断请求完成延迟，IME 只决定是否进入中断处理器。
+            PowerMode::Halt => self.enable & self.flags != 0 && self.irq_age >= HALT_WAKE_DELAY,
+            PowerMode::Stop => self.enable & self.flags & 0x3080 != 0,
         };
         if wake { self.power = PowerMode::Running; }
     }
@@ -352,12 +357,11 @@ impl Hardware {
                 let i = ((addr - 0x0400_0100) / 4) as usize;
                 let t = &mut self.timers[i];
                 if addr & 2 == 0 {
+                    // 读 TMxCNT_L 得到计数，写 TMxCNT_L 只设置下次重载的值。
                     t.reload = value;
-                    if t.control & 0x80 == 0 { t.count = value; }
                 } else {
                     if t.control & 0x80 == 0 && value & 0x80 != 0 {
                         t.count = t.reload;
-                        t.phase = 0;
                         t.starting = true;
                     }
                     t.control = value & if i == 0 { 0xC3 } else { 0xC7 };
@@ -430,7 +434,10 @@ impl Hardware {
             }
             _ => return false,
         }
-        if self.enable & self.flags == 0 { self.irq_age = 0; }
+        if self.enable & self.flags == 0 {
+            self.irq_age = 0;
+            self.prescaled_irq_edge = false;
+        }
         true
     }
 
@@ -470,9 +477,12 @@ impl Hardware {
 
     fn tick(&mut self) -> Option<u16> {
         self.clock = self.clock.wrapping_add(1);
+        // IME 可立即读回，CPU 的 IRQ 输入在后续周期采样。
+        self.master_history = (self.master_history << 1) | u8::from(self.master);
         if self.enable & self.flags == 0 {
             self.irq_age = 0;
-        } else if self.irq_age < IRQ_DELAY {
+            self.prescaled_irq_edge = false;
+        } else if self.irq_age < HALT_WAKE_DELAY {
             self.irq_age += 1;
         }
         let mut overflow = false;
@@ -482,10 +492,9 @@ impl Hardware {
             // 控制寄存器的启动效果在下一拍生效。
             if std::mem::take(&mut t.starting) { overflow = false; continue; }
             let clock = if t.control & 4 != 0 { overflow } else {
-                t.phase += 1;
-                let ready = t.phase >= PRESCALERS[(t.control & 3) as usize];
-                if ready { t.phase = 0; }
-                ready
+                // 各定时器共用系统分频，启停不会重置分频相位。
+                let divisor = u64::from(PRESCALERS[(t.control & 3) as usize]);
+                self.clock & (divisor - 1) == 0
             };
             overflow = clock && t.count == u16::MAX;
             if overflow {
@@ -498,7 +507,15 @@ impl Hardware {
                         }
                     }
                 }
-                if t.control & 0x40 != 0 { self.flags |= 1 << (3 + i); }
+                if t.control & 0x40 != 0 {
+                    let irq = 1 << (3 + i);
+                    if self.enable & irq != 0 && self.enable & self.flags == 0 {
+                        // Use the divider edge for CPU IRQ sampling and keep HALT on its own delay.
+                        self.prescaled_irq_edge = matches!(t.control & 7, 1..=3)
+                            && matches!(self.power, PowerMode::Running);
+                    }
+                    self.flags |= irq;
+                }
             } else if clock {
                 t.count += 1;
             }
@@ -763,7 +780,7 @@ impl Bus {
             && matches!(self.cartridge_save, crate::CartridgeSave::Sram(_))
         {
             // SRAM 的单字节在 DMA 数据锁存器中重复，半字传输取其中一半。
-            return Some(u32::from(self.cartridge_save.read_byte(addr)) * 0x0101_0101);
+            return Some(u32::from(self.cartridge_save.read_byte(addr, self.hw.clock())) * 0x0101_0101);
         }
         if !(0x0200_0000..0x0E00_0000).contains(&addr) { return None; }
         if width == 4 {
@@ -834,7 +851,9 @@ impl Hardware {
     fn finish_dma_unit(&mut self, channel: usize, width: u32) {
         let dma = &mut self.dma[channel];
         let dest_mode = if dma.sound_destination(channel).is_some() { 2 } else { (dma.control >> 5) & 3 };
-        dma.current_source = dma_next_address(dma.current_source, width, (dma.control >> 7) & 3);
+        // 卡带 ROM 的 DMA 连续读沿源地址递增，其他区域按源地址控制位推进。
+        let source_mode = if gamepak_rom(dma.current_source) { 0 } else { (dma.control >> 7) & 3 };
+        dma.current_source = dma_next_address(dma.current_source, width, source_mode);
         dma.current_dest = dma_next_address(dma.current_dest, width, dest_mode);
         dma.remaining -= 1;
         dma.sequential = true;
