@@ -80,7 +80,7 @@ cargo run --release --offline --locked -- --rom target/jsmolka/thumb.gba 204000 
 |---|---|---:|
 | 内存 | emibios 0.2.2 | 1552/1552 |
 | I/O 读取 | emibios 0.2.2 | 130/130 |
-| 时序 | emibios 0.2.2 | 1954/2020 |
+| 时序 | emibios 0.2.2 | 1988/2020 |
 | 定时器计数 | Cult-of-GBA | 936/936 |
 | 定时器 IRQ | Cult-of-GBA | 90/90 |
 | 移位 | Cult-of-GBA | 140/140 |

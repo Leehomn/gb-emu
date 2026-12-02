@@ -13,6 +13,7 @@ pub(crate) struct GamePakPrefetch {
     next: u32,
     ready: u32,
     partial: u32,
+    interrupted: bool,
 }
 
 impl GamePakPrefetch {
@@ -44,6 +45,14 @@ pub(crate) fn vacant_gamepak_halfword(addr: u32) -> u16 {
 }
 
 impl Bus {
+    fn stop_gamepak_prefetch(&mut self) -> u32 {
+        let queue = std::mem::take(&mut self.gamepak_prefetch);
+        self.gamepak_prefetch.interrupted = true;
+        let address = queue.next + queue.ready * 2;
+        // An in-flight halfword on its final cycle completes before the bus changes owner.
+        u32::from(queue.partial != 0 && queue.partial + 1 == self.access_cycles(address, 2, true))
+    }
+
     pub(crate) fn access_cycles(&self, addr: u32, width: u32, sequential: bool) -> u32 {
         let wait = u32::from(self.hw.waitcnt);
         match addr >> 24 {
@@ -119,17 +128,11 @@ impl Bus {
         self.wait_for_dma()?;
         let after_dma = self.hw.take_dma_bus_access();
         let cost = if gamepak_rom(addr) && self.hw.waitcnt & 0x4000 != 0 {
-            let buffered = sequential && addr == self.gamepak_prefetch.next;
+            let buffered = addr == self.gamepak_prefetch.next;
+            let sequential = buffered || (sequential && !after_dma && !self.gamepak_prefetch.interrupted);
             if !buffered {
-                let queue = &self.gamepak_prefetch;
-                // 卡带数据访问会打断预取。同地址、尚未读完的指令首个半字保留已等过的拍数。
-                let partial = if !after_dma && queue.next == addr && queue.ready == 0 {
-                    queue.partial.min(self.access_cycles(addr, 2, false) - 1)
-                } else { 0 };
-                self.gamepak_prefetch = GamePakPrefetch { next: addr, partial, ..Default::default() };
+                self.gamepak_prefetch = GamePakPrefetch { next: addr, ..Default::default() };
             }
-            // DMA 打断总线的顺序访问，已有的卡带预取仍可继续供给指令。
-            let sequential = sequential && (!after_dma || buffered);
             let mut cost = 0;
             for offset in (0..width).step_by(2) {
                 if self.gamepak_prefetch.ready == 0 {
@@ -269,9 +272,9 @@ impl<'a> CpuBus<'a> {
         let sequential = !after_dma && self.previous_data == Some((addr, write)) && addr & 0x00FF_FFFF != 0;
         self.previous_data = Some((addr.wrapping_add(width), write));
         self.read_data |= !write;
-        let cycles = self.bus.access_cycles(addr, width, sequential);
+        let mut cycles = self.bus.access_cycles(addr, width, sequential);
         if external {
-            self.bus.gamepak_prefetch = GamePakPrefetch::default();
+            cycles += self.bus.stop_gamepak_prefetch();
         } else {
             self.bus.fill_gamepak(cycles);
         }

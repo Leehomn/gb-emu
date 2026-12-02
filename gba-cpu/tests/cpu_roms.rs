@@ -36,6 +36,12 @@ fn suite_result(index: usize, name: &str, bios_path: &str) -> (u32, u32) {
         cpu.run_frame(&mut bus).unwrap();
         let title = suite_text_row(&bus, 1);
         if let Some((passes, total)) = title.strip_prefix(name).and_then(|s| s.trim().split_once('/')) {
+            if name == "Timing tests" {
+                if let Some(path) = std::env::var_os("GBA_TIMING_LOG") {
+                    let log = bus.sram().split(|&b| b == 0 || b == 0xff).next().unwrap();
+                    std::fs::write(path, log).expect("写入时序 SRAM 日志失败");
+                }
+            }
             return (passes.trim().parse().unwrap(), total.trim().parse().unwrap());
         }
     }
@@ -262,7 +268,7 @@ fn mgba_timing_score() {
     let (passes, total) = suite_result(2, "Timing tests", EMI_BIOS);
     assert_eq!(total, 2020);
     println!("mGBA 时序分数 {passes}/{total}");
-    assert!(passes >= 1954, "mGBA 时序分数低于已验证基线");
+    assert!(passes >= 1988, "mGBA 时序分数低于已验证基线");
 }
 
 #[test]
