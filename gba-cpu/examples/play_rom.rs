@@ -1,3 +1,6 @@
+#[path = "play_rom/audio.rs"]
+mod audio;
+
 use gba_cpu::{Bus, Cpu, HEIGHT, WIDTH};
 use minifb::{Key, Scale, Window, WindowOptions};
 use std::fs::{self, File, OpenOptions};
@@ -6,9 +9,11 @@ use std::path::{Path, PathBuf};
 
 fn main() -> Result<(), String> {
     let mut paths = std::env::args_os().skip(1);
-    let path = PathBuf::from(paths.next().ok_or("用法：play_rom <游戏.gba> [BIOS.bin]")?);
+    const USAGE: &str = "用法：play_rom [--rom] <游戏.gba> [BIOS.bin]";
+    let first = paths.next().ok_or(USAGE)?;
+    let path = PathBuf::from(if first == "--rom" { paths.next().ok_or(USAGE)? } else { first });
     let bios = paths.next();
-    if paths.next().is_some() { return Err("用法：play_rom <游戏.gba> [BIOS.bin]".into()); }
+    if paths.next().is_some() { return Err(USAGE.into()); }
     let mut rom = Vec::new();
     File::open(&path).map_err(|e| e.to_string())?
         .take(32 * 1024 * 1024 + 1).read_to_end(&mut rom).map_err(|e| e.to_string())?;
@@ -27,6 +32,7 @@ fn main() -> Result<(), String> {
     let mut window = Window::new("GBA 原型 | Esc 退出", WIDTH, HEIGHT,
         WindowOptions { scale: Scale::X2, ..WindowOptions::default() }).map_err(|e| e.to_string())?;
     window.set_target_fps(60);
+    let audio = audio::Output::open().map_err(|e| eprintln!("音频不可用，继续静音运行：{e}")).ok();
     let buttons = [Key::Z, Key::X, Key::RightShift, Key::Enter, Key::Right, Key::Left,
         Key::Up, Key::Down, Key::S, Key::A];
     let mut pixels = vec![0; WIDTH * HEIGHT];
@@ -38,6 +44,10 @@ fn main() -> Result<(), String> {
         bus.set_keys(keys);
         if let Err(error) = cpu.run_frame(&mut bus) {
             break Err(format!("PC {:#010X}: {error:?}", cpu.pc()));
+        }
+        let samples = bus.take_audio_samples();
+        if let Some(output) = &audio {
+            output.push(&samples);
         }
         for (out, rgb) in pixels.iter_mut().zip(bus.scanout_rgb().chunks_exact(3)) {
             *out = u32::from(rgb[0]) << 16 | u32::from(rgb[1]) << 8 | u32::from(rgb[2]);
