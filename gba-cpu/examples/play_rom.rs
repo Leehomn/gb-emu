@@ -87,11 +87,19 @@ fn load_save(bus: &mut Bus, path: &Path) -> Result<Vec<u8>, String> {
 fn store_save(bus: &Bus, path: &Path, initial: &[u8]) -> Result<(), String> {
     let data = bus.save_data();
     if data == initial { return Ok(()); }
-    let mut name = path.as_os_str().to_os_string();
-    name.push(format!(".tmp-{}", std::process::id()));
-    let pending = PathBuf::from(name);
     let error_message = |error| format!("保存存档 {} 失败：{error}", path.display());
-    let mut file = OpenOptions::new().write(true).create_new(true).open(&pending).map_err(error_message)?;
+    let mut attempt = 0u64;
+    let (pending, mut file) = loop {
+        let mut name = path.as_os_str().to_os_string();
+        name.push(format!(".tmp-{}", std::process::id()));
+        if attempt != 0 { name.push(format!("-{attempt}")); }
+        let pending = PathBuf::from(name);
+        match OpenOptions::new().write(true).create_new(true).open(&pending) {
+            Ok(file) => break (pending, file),
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => attempt += 1,
+            Err(error) => return Err(error_message(error)),
+        }
+    };
     let result = file.write_all(data).and_then(|()| file.sync_all());
     drop(file);
     match result.and_then(|()| fs::rename(&pending, path)) {
@@ -107,14 +115,19 @@ fn store_save(bus: &Bus, path: &Path, initial: &[u8]) -> Result<(), String> {
 mod tests {
     use super::*;
 
-    #[test]
-    fn desktop_can_reopen_and_replace_a_save_file() {
+    fn save_directory(test: &str) -> PathBuf {
         let directory = Path::new(env!("CARGO_MANIFEST_DIR")).join("target").join(format!(
-            "gba-save-{}-{}",
+            "gba-save-{test}-{}-{}",
             std::process::id(),
             std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
         ));
         std::fs::create_dir(&directory).unwrap();
+        directory
+    }
+
+    #[test]
+    fn desktop_can_reopen_and_replace_a_save_file() {
+        let directory = save_directory("replace");
         let path = save_path(&directory.join("卡带.gba"));
         let mut untagged = Bus::new(&[]);
         let initial = load_save(&mut untagged, &path).unwrap();
@@ -137,9 +150,65 @@ mod tests {
         assert_eq!(std::fs::read(&path).unwrap()[1], 0x21);
 
         std::fs::write(&path, [0xAB; 16]).unwrap();
-        assert!(load_save(&mut reopened, &path).is_err());
+        let before = reopened.save_data().to_vec();
+        let error = load_save(&mut reopened, &path).unwrap_err();
+        assert!(error.contains(&*path.to_string_lossy()));
+        assert!(error.contains("容量与卡带不匹配"));
+        assert_eq!(reopened.save_data(), before);
         assert_eq!(std::fs::read(&path).unwrap(), [0xAB; 16]);
         std::fs::remove_file(path).unwrap();
         std::fs::remove_dir(directory).unwrap();
+    }
+
+    #[test]
+    fn stale_pending_file_survives_and_does_not_block_save() {
+        let directory = save_directory("collision");
+        let path = directory.join("game.sav");
+        let stale = directory.join(format!("game.sav.tmp-{}", std::process::id()));
+        fs::write(&stale, b"previous attempt").unwrap();
+        let mut bus = Bus::from_rom(b"SRAM_V113".to_vec()).unwrap();
+        let initial = load_save(&mut bus, &path).unwrap();
+        bus.write_byte(0x0E00_0001, 0x76).unwrap();
+        store_save(&bus, &path, &initial).unwrap();
+        assert_eq!(fs::read(&path).unwrap(), bus.save_data());
+        assert_eq!(fs::read(&stale).unwrap(), b"previous attempt");
+        fs::remove_file(path).unwrap();
+        fs::remove_file(stale).unwrap();
+        fs::remove_dir(directory).unwrap();
+    }
+
+    #[test]
+    fn failed_rename_removes_pending_file() {
+        let directory = save_directory("rename-error");
+        let path = directory.join("game.sav");
+        let mut bus = Bus::from_rom(b"SRAM_V113".to_vec()).unwrap();
+        let initial = load_save(&mut bus, &path).unwrap();
+        bus.write_byte(0x0E00_0001, 0x76).unwrap();
+        fs::create_dir(&path).unwrap();
+        assert!(store_save(&bus, &path, &initial).is_err());
+        fs::remove_dir(path).unwrap();
+        fs::remove_dir(directory).unwrap();
+    }
+
+    #[test]
+    fn restoring_initial_bytes_skips_creation_and_preserves_external_edits() {
+        let directory = save_directory("unchanged");
+        let path = directory.join("game.sav");
+        let mut bus = Bus::from_rom(b"SRAM_V113".to_vec()).unwrap();
+        let initial = load_save(&mut bus, &path).unwrap();
+        bus.write_byte(0x0E00_0001, !initial[1]).unwrap();
+        bus.write_byte(0x0E00_0001, initial[1]).unwrap();
+        store_save(&bus, &path, &initial).unwrap();
+        assert!(!path.exists());
+
+        fs::write(&path, &initial).unwrap();
+        let loaded = load_save(&mut bus, &path).unwrap();
+        let mut external = loaded.clone();
+        external[0] ^= 1;
+        fs::write(&path, &external).unwrap();
+        store_save(&bus, &path, &loaded).unwrap();
+        assert_eq!(fs::read(&path).unwrap(), external);
+        fs::remove_file(path).unwrap();
+        fs::remove_dir(directory).unwrap();
     }
 }
