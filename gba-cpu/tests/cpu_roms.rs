@@ -1,14 +1,31 @@
 use gba_cpu::{Bus, Cpu};
 
-fn suite_result(index: usize, name: &str) -> (u32, u32) {
+const CULT_BIOS: &str = "target/cult-gba-bios.bin";
+const EMI_BIOS: &str = "target/emibios-0.2.2.bin";
+
+fn suite_result(index: usize, name: &str, bios_path: &str) -> (u32, u32) {
     let rom = std::fs::read("target/mgba-suite.gba").expect("mGBA 套件缺失，见 README");
-    let bios = std::fs::read("target/cult-gba-bios.bin").expect("开源替代 BIOS 缺失，见 README");
+    let bios = std::fs::read(bios_path)
+        .unwrap_or_else(|err| panic!("无法读取 BIOS {bios_path}，见 README：{err}"));
     let mut bus = Bus::from_rom(rom).unwrap();
     bus.load_bios(bios).unwrap();
     let mut cpu = Cpu::from_reset();
-    for _ in 0..80 {
+    // 两份 BIOS 的启动耗时不同，等到菜单出现再发送按键。
+    let mut menu_ready = false;
+    for frame in 1..=450 {
         cpu.run_frame(&mut bus).unwrap();
+        if frame >= 80
+            && (0..20).any(|row| suite_text_row(&bus, row).trim_start().starts_with(">Memory tests"))
+        {
+            menu_ready = true;
+            break;
+        }
     }
+    assert!(
+        menu_ready,
+        "mGBA 菜单未在预算内出现，BIOS={bios_path}，PC={:08X}",
+        cpu.pc()
+    );
     for _ in 0..index {
         press(&mut cpu, &mut bus, 1 << 7);
     }
@@ -17,15 +34,21 @@ fn suite_result(index: usize, name: &str) -> (u32, u32) {
     // 该 ROM 把字符编号放在 BG1 的地图中，可直接读取屏幕上的分数。
     for _ in 0..900 {
         cpu.run_frame(&mut bus).unwrap();
-        let title: String = (0..30).map(|column| {
-            let tile = bus.read_half(0x0600_0840 + 2 * column).unwrap() & 1023;
-            char::from_u32(u32::from(tile) + 32).unwrap()
-        }).collect();
+        let title = suite_text_row(&bus, 1);
         if let Some((passes, total)) = title.strip_prefix(name).and_then(|s| s.trim().split_once('/')) {
             return (passes.trim().parse().unwrap(), total.trim().parse().unwrap());
         }
     }
     panic!("{name} 未在预算内显示分数，PC={:08X}", cpu.pc());
+}
+
+fn suite_text_row(bus: &Bus, row: u32) -> String {
+    (0..30)
+        .map(|column| {
+            let tile = bus.read_half(0x0600_0800 + 64 * row + 2 * column).unwrap() & 1023;
+            char::from_u32(u32::from(tile) + 32).unwrap()
+        })
+        .collect()
 }
 
 fn press(cpu: &mut Cpu, bus: &mut Bus, key: u16) {
@@ -227,7 +250,7 @@ fn mgba_instruction_groups_boot_from_reset_and_pass() {
         (6, "Carry tests", 93),
         (7, "Multiply long tests", 72),
     ] {
-        let actual = suite_result(index, name);
+        let actual = suite_result(index, name, CULT_BIOS);
         assert_eq!(actual, (expected, expected), "{name}");
         println!("{name} {}/{}", actual.0, actual.1);
     }
@@ -236,20 +259,20 @@ fn mgba_instruction_groups_boot_from_reset_and_pass() {
 #[test]
 #[ignore = "需下载公开测试 ROM 和开源替代 BIOS，见 README"]
 fn mgba_timing_score() {
-    let (passes, total) = suite_result(2, "Timing tests");
+    let (passes, total) = suite_result(2, "Timing tests", EMI_BIOS);
     assert_eq!(total, 2020);
     println!("mGBA 时序分数 {passes}/{total}");
-    assert!(passes >= 1834, "mGBA 时序分数低于已验证基线");
+    assert!(passes >= 1954, "mGBA 时序分数低于已验证基线");
 }
 
 #[test]
 #[ignore = "需下载公开测试 ROM 和开源替代 BIOS，见 README"]
 fn mgba_memory_and_bios_scores() {
     for (index, name, minimum, expected_total) in [
-        (0, "Memory tests", 1506, 1552),
-        (8, "BIOS math tests", 603, 615),
+        (0, "Memory tests", 1552, 1552),
+        (8, "BIOS math tests", 615, 615),
     ] {
-        let (passes, total) = suite_result(index, name);
+        let (passes, total) = suite_result(index, name, EMI_BIOS);
         assert_eq!(total, expected_total);
         println!("{name} {passes}/{total}");
         assert!(passes >= minimum, "{name} 分数低于已验证基线");
@@ -259,14 +282,14 @@ fn mgba_memory_and_bios_scores() {
 #[test]
 #[ignore = "需下载公开测试 ROM 和开源替代 BIOS，见 README"]
 fn mgba_peripheral_and_edge_case_scores() {
-    for (index, name, minimum, expected_total) in [
-        (1, "I/O read tests", 130, 130),
-        (3, "Timer count-up tests", 920, 936),
-        (4, "Timer IRQ tests", 90, 90),
-        (9, "DMA tests", 1244, 1244),
-        (12, "Misc. edge case tests", 12, 12),
+    for (index, name, bios_path, minimum, expected_total) in [
+        (1, "I/O read tests", EMI_BIOS, 130, 130),
+        (3, "Timer count-up tests", CULT_BIOS, 936, 936),
+        (4, "Timer IRQ tests", CULT_BIOS, 90, 90),
+        (9, "DMA tests", CULT_BIOS, 1244, 1244),
+        (12, "Misc. edge case tests", CULT_BIOS, 12, 12),
     ] {
-        let (passes, total) = suite_result(index, name);
+        let (passes, total) = suite_result(index, name, bios_path);
         assert_eq!(total, expected_total, "{name}");
         println!("{name} {passes}/{total}");
         assert!(passes >= minimum, "{name} 分数低于已验证基线");

@@ -74,19 +74,34 @@ cargo run --release --offline --locked -- --rom target/jsmolka/thumb.gba 204000 
 
 ## CPU 时序和 BIOS 验收
 
-从复位向量运行 [Cult-of-GBA 开源替代 BIOS](https://github.com/Cult-of-GBA/BIOS/tree/a30e9a96df083628b650724b7d4d7112b4070b98)，启动 [mGBA 测试套件](https://github.com/mgba-emu/suite)。移位 **140/140**、进借位 **93/93**、长乘法 **72/72**，时序 **1834/2020**，内存 **1506/1552**。剩余差异见 [路线图](ROADMAP.md)。
+从复位向量启动 mGBA 测试套件。回归采用双 BIOS（emibios 0.2.2 + Cult-of-GBA），各组使用表中指定的 BIOS，以实测通过数作为门槛。剩余差异见 [路线图](ROADMAP.md)。 [mGBA 测试套件](https://github.com/mgba-emu/suite)
 
-四个定时器共用系统分频，启停不会重置分频相位。当前分别建模运行中的 IRQ 请求、HALT 唤醒与 IME 传播延迟。用 Cult-of-GBA BIOS 跑 mGBA，定时器计数为 **936/936**、定时器 IRQ 为 **90/90**、DMA 为 **1244/1244**、I/O 读取为 **104/130**、其他边界为 **10/12**。 [定时器硬件笔记](https://nba-emu.github.io/hw-docs/timers.html) · [IRQ 传播参考](https://github.com/nba-emu/NanoBoyAdvance/blob/master/src/nba/src/hw/irq/irq.cc)
+| mGBA 分组 | BIOS | 基线分数 |
+|---|---|---:|
+| 内存 | emibios 0.2.2 | 1552/1552 |
+| I/O 读取 | emibios 0.2.2 | 130/130 |
+| 时序 | emibios 0.2.2 | 1954/2020 |
+| 定时器计数 | Cult-of-GBA | 936/936 |
+| 定时器 IRQ | Cult-of-GBA | 90/90 |
+| 移位 | Cult-of-GBA | 140/140 |
+| 进借位 | Cult-of-GBA | 93/93 |
+| 长乘法 | Cult-of-GBA | 72/72 |
+| BIOS 数学 | emibios 0.2.2 | 615/615 |
+| DMA | Cult-of-GBA | 1244/1244 |
+| 其他边界 | Cult-of-GBA | 12/12 |
+
+四个定时器共用系统分频，启停不会重置分频相位。当前分别建模运行中的 IRQ 请求、HALT 唤醒与 IME 传播延迟。 [定时器硬件笔记](https://nba-emu.github.io/hw-docs/timers.html) · [IRQ 传播参考](https://github.com/nba-emu/NanoBoyAdvance/blob/master/src/nba/src/hw/irq/irq.cc)
 
 读定时器低半字会得到当前计数，停止后会得到冻结的计数。写入低半字设置重载值，在下一次溢出或从停止切换到运行时生效。 [GBATEK 定时器寄存器](https://mgba-emu.github.io/gbatek/#gba-timers)
 
 CPU 进入 IRQ 前会按总线状态计入最后一次取指的耗时。有可用的卡带预取时，这次取指也可以消耗预取数据。独立 IRQ 延迟 ROM 的片内工作内存、片外工作内存和卡带 ROM 三项分别测得 **92、112、120 拍**，均通过。 [IRQ 延迟测试 ROM](https://github.com/nba-emu/hw-test/tree/master/irq/irq-delay)
 
-+ 开源替代 BIOS 保存为 `target/cult-gba-bios.bin`，SHA-256 为 `61af6e8c2db6cf24aa6924e8133f6a50833158fca33ff08ea5e11e1a06e132f2`。
++ Cult-of-GBA 保存为 `target/cult-gba-bios.bin`，SHA-256 为 `61af6e8c2db6cf24aa6924e8133f6a50833158fca33ff08ea5e11e1a06e132f2`。 [Cult-of-GBA 源码](https://github.com/Cult-of-GBA/BIOS/tree/a30e9a96df083628b650724b7d4d7112b4070b98)
++ emibios 0.2.2 保存为 `target/emibios-0.2.2.bin`，SHA-256 为 `95e6c8a6c236ed8e2629bdb60bc75791434c4f08ca69ad2305e30ca3f3c29d1b`。 [emibios 0.2.2 发布页](https://github.com/coolbho3k/emibios/releases/tag/0.2.2)
 + [预编译测试 ROM](https://raw.githubusercontent.com/Asphaltian/sgba/main/Assets/roms/suite.gba) 保存为 `target/mgba-suite.gba`，本次运行的 SHA-256 为 `c8f9846058af9472c321000900ceb57e14fb42ca05d77b17eb7cbe8736c85512`。
 
 ```powershell
-cargo test --release --offline --locked --test cpu --test cpu_roms -- --include-ignored --nocapture
+cargo test --release --offline --locked --test cpu_roms mgba_ -- --ignored --nocapture
 cargo run --release --offline --locked --example play_rom -- game.gba bios.bin
 ```
 
