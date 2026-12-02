@@ -7,8 +7,17 @@ fn main() {
     // 带参数 = 跑考卷：cargo run --release -- roms/cpu_instrs.gb [--screenshot out.ppm]
     // --play = 实时窗口玩：cargo run --release -- roms/<游戏>.gb --play
     // 不带参数 = CALL/RET 小演示
-    let args: Vec<String> = std::env::args().collect();
-    if args.iter().any(|a| a == "--tone") {
+    let paths: Vec<_> = std::env::args_os().collect();
+    let args: Vec<_> = paths.iter().map(|arg| arg.to_string_lossy().into_owned()).collect();
+    // 验收模式优先，ROM 和截图路径保留系统原生编码。
+    let probe = args.iter().position(|arg| arg == "--probe").map(|i| {
+        let frames = args.get(i + 1).and_then(|s| s.parse::<u64>().ok()).filter(|&n| n > 0);
+        match (frames, paths.get(i + 2)) {
+            (Some(n), Some(path)) if i > 1 && !args[i + 2].starts_with("--") => (n, path),
+            _ => { eprintln!("用法：gb-emu ROM --probe 正帧数 输出.ppm [--press-start]"); std::process::exit(2); }
+        }
+    });
+    if probe.is_none() && args.iter().any(|a| a == "--tone") {
         // 试音：直接触发方波1，跑 1 秒写成 WAV，肉耳验证 APU 发声
         let mut apu = Apu::new();
         apu.write(0xFF26, 0x80);   // 电源开
@@ -22,25 +31,25 @@ fn main() {
         println!("试音已存 tone.wav（{} 样本 ≈1 秒），用播放器听听", apu.samples.len());
         return;
     }
-    if args.iter().any(|a| a == "--play") {
+    if probe.is_none() && args.iter().any(|a| a == "--play") {
         let rom_path = args.iter().find(|a| a.to_ascii_lowercase().ends_with(".gb") || a.to_ascii_lowercase().ends_with(".gbc")).expect("要指定 ROM 文件");
         play(rom_path);
         return;
     }
     // mealybug tearoom tests：跑到 LD B,B(0x40) 软件断点时把 framebuffer dump 成原始色号字节，
     // 供外部脚本与 expected 标准答案 PNG 逐像素比对。用法：--mealybug out.raw
-    if args.iter().any(|a| a == "--mealybug") {
+    if probe.is_none() && args.iter().any(|a| a == "--mealybug") {
         let rom_path = args.iter().find(|a| a.to_ascii_lowercase().ends_with(".gb") || a.to_ascii_lowercase().ends_with(".gbc")).expect("要指定 ROM 文件");
         let out = args.iter().position(|a| a == "--mealybug").and_then(|i| args.get(i + 1)).cloned();
         mealybug_shot(rom_path, out.as_deref());
         return;
     }
     if args.len() > 1 {
-        let rom = std::fs::read(&args[1]).expect("读不到 ROM 文件");
+        let rom = std::fs::read(&paths[1]).expect("读不到 ROM 文件");
         let mut bus = Bus::new();
         bus.load_rom(&rom);
         let mut cpu = Cpu::new();
-        let screenshot = args.iter().position(|a| a == "--screenshot").map(|i| args[i + 1].clone());
+        let screenshot = args.iter().position(|a| a == "--screenshot" && probe.is_none()).map(|i| args[i + 1].clone());
         let wav_out = args.iter().position(|a| a == "--wav").map(|i| args[i + 1].clone());
         let frames_limit: u64 = if screenshot.is_some() { u64::MAX } else { u64::MAX };
         println!("考卷开跑：{}（{} 字节）", args[1], rom.len());
@@ -68,6 +77,14 @@ fn main() {
             cpu.step(&mut bus);                                   // PPU 内嵌在 Bus 里，随 CPU 访存逐 M-cycle 推进
             if bus.ppu.ly == 0 && prev_ly != 0 { frames += 1; }   // 行号回绕 = 一帧过完
             prev_ly = bus.ppu.ly;
+            if let Some((limit, path)) = probe {
+                if frames == limit {
+                    save_ppm(path, &bus);
+                    println!("验收截图已存（{frames} 帧）");
+                    return;
+                }
+                continue;
+            }
             if _i % 5_000_000 == 0 && _i > 0 {
                 if bus.serial_out.len() == last_len { stuck += 1; } else { stuck = 0; }
                 last_len = bus.serial_out.len();
@@ -80,6 +97,10 @@ fn main() {
                 if screenshot.is_none() { break; }
             }
             if cpu.unknown.len() > 20 { println!("未实现指令太多，提前交卷"); break; }
+        }
+        if let Some((limit, _)) = probe {
+            eprintln!("达到指令上限，仅完成 {frames}/{limit} 帧");
+            std::process::exit(1);
         }
         if let Some(path) = screenshot {
             // 截图模式：跑到「成绩单稳定」（全文打完）才拍，不然屏幕只有一行
@@ -257,7 +278,7 @@ fn rgb555(color: u16) -> u32 {
     (expand(color) << 16) | (expand(color >> 5) << 8) | expand(color >> 10)
 }
 
-fn save_ppm(path: &str, bus: &Bus) {
+fn save_ppm(path: impl AsRef<std::path::Path>, bus: &Bus) {
     let scale = 4;
     let (w, h) = (ppu::SCREEN_W * scale, ppu::SCREEN_H * scale);
     let mut out = format!("P3\n{} {}\n255\n", w, h);
