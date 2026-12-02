@@ -268,7 +268,7 @@ fn mgba_timing_score() {
     let (passes, total) = suite_result(2, "Timing tests", EMI_BIOS);
     assert_eq!(total, 2020);
     println!("mGBA 时序分数 {passes}/{total}");
-    assert!(passes >= 1988, "mGBA 时序分数低于已验证基线");
+    assert_eq!(passes, total);
 }
 
 #[test]

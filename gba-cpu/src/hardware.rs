@@ -719,9 +719,9 @@ impl Bus {
         // 两端都访问卡带 ROM 时，读阶段已经开启了这笔传输的卡带总线访问。
         let sequential = d.sequential || (matches!(phase, DmaPhase::Write(_))
             && gamepak_rom(d.current_source) && gamepak_rom(addr));
-        let cycles = self.access_cycles(addr, d.width(channel), sequential);
+        let mut cycles = self.access_cycles(addr, d.width(channel), sequential);
         if uses_gamepak {
-            self.gamepak_prefetch = Default::default();
+            cycles += self.dma_gamepak_handoff();
         }
         self.hw.dma_last_access = true;
         self.hw.dma_unit = Some(DmaUnit { channel, cycles, phase, uses_gamepak });

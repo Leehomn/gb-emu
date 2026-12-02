@@ -53,6 +53,16 @@ impl Bus {
         u32::from(queue.partial != 0 && queue.partial + 1 == self.access_cycles(address, 2, true))
     }
 
+    pub(crate) fn dma_gamepak_handoff(&mut self) -> u32 {
+        let queue = std::mem::take(&mut self.gamepak_prefetch);
+        let address = queue.next + queue.ready * 2;
+        if queue.ready == 8 || !gamepak_rom(address) { return 0; }
+        // DMA samples the prefetch one clock into its address phase. If that
+        // leaves the final halfword beat pending, the cartridge grants DMA
+        // on the following clock.
+        u32::from(queue.partial + 2 == self.access_cycles(address, 2, true))
+    }
+
     pub(crate) fn access_cycles(&self, addr: u32, width: u32, sequential: bool) -> u32 {
         let wait = u32::from(self.hw.waitcnt);
         match addr >> 24 {
