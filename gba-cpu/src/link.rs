@@ -61,3 +61,130 @@ impl LinkState {
         }
     }
 }
+
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+
+/// One master clock step for handshake, then sixteen steps per connected slot.
+/// Baud selection is retained in SIOCNT; physical edge timing is not modeled.
+#[derive(Default)]
+pub struct LinkCable {
+    round: LinkState,
+    ready: u8,
+    irq_enabled: u8,
+    pending: [Arc<AtomicBool>; 4],
+    send: [u16; 4],
+    received: [u16; 4],
+    error: bool,
+}
+
+impl LinkCable {
+    /// Attach stations in cable order. Port zero supplies the clock.
+    pub fn connect(stations: &mut [&mut crate::Bus]) -> Result<(), &'static str> {
+        if !(2..=4).contains(&stations.len()) {
+            return Err("a multiplayer cable requires two to four stations");
+        }
+        let mut cable = Self {
+            received: [0xffff; 4],
+            ..Self::default()
+        };
+        cable.round.connected = (1 << stations.len()) - 1;
+        let cable = Arc::new(Mutex::new(cable));
+        for (id, bus) in stations.iter_mut().enumerate() {
+            let pending = cable.lock().unwrap().pending[id].clone();
+            bus.hw.attach_link(LinkPort {
+                id,
+                cable: cable.clone(),
+                pending,
+            });
+        }
+        Ok(())
+    }
+
+    fn ready(&self) -> bool {
+        self.ready & 1 != 0 && self.ready == self.round.connected && self.ready.count_ones() >= 2
+    }
+
+    fn abort(&mut self) {
+        if self.round.phase != LinkPhase::Idle {
+            self.round.phase = LinkPhase::Idle;
+            self.error = true;
+        }
+    }
+}
+
+pub(crate) struct LinkPort {
+    id: usize,
+    cable: Arc<Mutex<LinkCable>>,
+    pending: Arc<AtomicBool>,
+}
+
+impl LinkPort {
+    pub fn irq(&self) -> bool {
+        self.pending.load(Ordering::SeqCst)
+    }
+    pub fn clear_irq(&self) {
+        self.pending.store(false, Ordering::SeqCst);
+    }
+
+    pub fn configure(&self, active: bool, irq: bool, send: u16, start: bool) {
+        let mut c = self.cable.lock().unwrap();
+        let mask = 1 << self.id;
+        c.ready = (c.ready & !mask) | if active { mask } else { 0 };
+        c.irq_enabled = (c.irq_enabled & !mask) | if irq { mask } else { 0 };
+        c.send[self.id] = send;
+        if !active {
+            c.abort();
+        } else if start && self.id == 0 && c.round.phase == LinkPhase::Idle {
+            c.error = !c.ready();
+            if !c.error && c.round.start() {
+                c.round.data_slots = c.send.map(u32::from);
+                c.received.fill(0xffff);
+            }
+        }
+    }
+
+    pub fn status(&self) -> u16 {
+        let c = self.cable.lock().unwrap();
+        ((self.id as u16) << 4)
+            | (u16::from(self.id != 0) << 2)
+            | (u16::from(c.ready()) << 3)
+            | (u16::from(c.error) << 6)
+            | (u16::from(c.round.phase != LinkPhase::Idle) << 7)
+    }
+
+    pub fn received(&self, slot: usize) -> u16 {
+        self.cable.lock().unwrap().received[slot]
+    }
+
+    pub fn tick(&self) {
+        if self.id != 0 {
+            return;
+        }
+        let mut c = self.cable.lock().unwrap();
+        if c.round.phase == LinkPhase::Idle {
+            return;
+        }
+        if c.round.phase == LinkPhase::Transfer && c.round.bit_index == 15 {
+            let slot = c.round.slot_index as usize;
+            c.received[slot] = c.round.data_slots[slot] as u16;
+        }
+        c.round.link_tick();
+        if c.round.phase == LinkPhase::Idle {
+            for (id, pending) in c.pending.iter().enumerate() {
+                if c.irq_enabled & c.round.connected & (1 << id) != 0 {
+                    pending.store(true, Ordering::SeqCst);
+                }
+            }
+        }
+    }
+}
+
+impl Drop for LinkPort {
+    fn drop(&mut self) {
+        let mut c = self.cable.lock().unwrap();
+        c.abort();
+        c.round.connected &= !(1 << self.id);
+        c.ready &= !(1 << self.id);
+    }
+}

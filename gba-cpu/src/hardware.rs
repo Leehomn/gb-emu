@@ -228,6 +228,9 @@ pub(crate) struct Hardware {
     pub(crate) dma_bus_value: u32,
     clock: u64,
     pub(crate) sio_peer: Option<Box<dyn crate::SioPeer>>,
+    link: Option<crate::link::LinkPort>,
+    multi_send: u16,
+    multi_error: bool,
     sio_data: u32,
     sio_byte: u8,
     sio_control: u16,
@@ -291,7 +294,7 @@ impl Hardware {
 
     pub(crate) fn irq_pending(&self) -> bool {
         self.master_history & (1 << (IME_IRQ_DELAY - 1)) != 0
-            && self.enable & self.flags != 0
+            && self.enable & self.interrupt_flags() != 0
             && self.irq_age + u8::from(self.prescaled_irq_edge) >= IRQ_REQUEST_DELAY
     }
 
@@ -321,8 +324,8 @@ impl Hardware {
         let wake = match self.power {
             PowerMode::Running => false,
             // HALT 等中断请求完成延迟，IME 只决定是否进入中断处理器。
-            PowerMode::Halt => self.enable & self.flags != 0 && self.irq_age >= HALT_WAKE_DELAY,
-            PowerMode::Stop => self.enable & self.flags & 0x3080 != 0,
+            PowerMode::Halt => self.enable & self.interrupt_flags() != 0 && self.irq_age >= HALT_WAKE_DELAY,
+            PowerMode::Stop => self.enable & self.interrupt_flags() & 0x3080 != 0,
         };
         if wake { self.power = PowerMode::Running; }
     }
@@ -348,6 +351,13 @@ impl Hardware {
             0x0400_0082 => self.sound_control,
             0x0400_0084 => (u16::from(self.sound_on) << 7) | self.psg.status(),
             0x0400_0088 => self.bias_control(),
+            0x0400_0120..=0x0400_0126 if self.multiplayer() => {
+                let slot = ((addr - 0x0400_0120) / 2) as usize;
+                self.link.as_ref().map_or(0xffff, |port| port.received(slot))
+            }
+            0x0400_0128 if self.multiplayer() => self.sio_control & 0x6f03
+                | self.link.as_ref().map_or(u16::from(self.multi_error) << 6, |port| port.status()),
+            0x0400_012A if self.multiplayer() => self.multi_send,
             0x0400_0120 => self.sio_data as u16,
             0x0400_0122 => (self.sio_data >> 16) as u16,
             0x0400_0128 => {
@@ -367,7 +377,7 @@ impl Hardware {
             0x0400_0134 => self.rcnt & 0xC1F0,
             0x0400_0132 => self.key_control,
             0x0400_0200 => self.enable,
-            0x0400_0202 => self.flags,
+            0x0400_0202 => self.interrupt_flags(),
             0x0400_0204 => self.waitcnt,
             0x0400_0208 => u16::from(self.master),
             0x0400_0300 => self.post_boot,
@@ -454,15 +464,28 @@ impl Hardware {
                     if fifo.len() < 32 { fifo.push_back(byte as i8); }
                 }
             }
+            0x0400_0120..=0x0400_0126 if self.multiplayer() => {}
+            0x0400_012A if self.multiplayer() => {
+                self.multi_send = value;
+                self.configure_link(false);
+            }
             0x0400_0120 => self.sio_data = (self.sio_data & 0xFFFF_0000) | u32::from(value),
             0x0400_0122 => self.sio_data = (self.sio_data & 0xFFFF) | (u32::from(value) << 16),
             0x0400_0128 => self.write_sio_control(value),
             0x0400_012A => self.sio_byte = value as u8,
             // Ignore writes to the pin levels (bits 0–3) and read-only bits 9–13.
-            0x0400_0134 => self.rcnt = value & 0xC1F0,
+            0x0400_0134 => {
+                self.rcnt = value & 0xC1F0;
+                self.configure_link(false);
+            }
             0x0400_0132 => self.key_control = value & 0xC3FF,
             0x0400_0200 => self.enable = value & 0x3FFF,
-            0x0400_0202 => self.flags &= !value,
+            0x0400_0202 => {
+                self.flags &= !value;
+                if value & 0x80 != 0 {
+                    if let Some(port) = &self.link { port.clear_irq(); }
+                }
+            }
             0x0400_0204 => self.waitcnt = value & 0x5FFF,
             0x0400_0208 => self.master = value & 1 != 0,
             0x0400_0300 => {
@@ -471,7 +494,7 @@ impl Hardware {
             }
             _ => return false,
         }
-        if self.enable & self.flags == 0 {
+        if self.enable & self.interrupt_flags() == 0 {
             self.irq_age = 0;
             self.prescaled_irq_edge = false;
         }
@@ -527,6 +550,26 @@ impl Hardware {
         stereo
     }
 
+    fn interrupt_flags(&self) -> u16 {
+        self.flags | (u16::from(self.link.as_ref().is_some_and(|port| port.irq())) << 7)
+    }
+
+    pub(crate) fn attach_link(&mut self, port: crate::link::LinkPort) {
+        self.flags = self.interrupt_flags();
+        self.link = Some(port);
+        self.configure_link(false);
+    }
+
+    pub(crate) fn multiplayer(&self) -> bool {
+        self.rcnt & 0x8000 == 0 && self.sio_control & 0x3000 == 0x2000
+    }
+
+    fn configure_link(&self, start: bool) {
+        if let Some(port) = &self.link {
+            port.configure(self.multiplayer(), self.sio_control & 0x4000 != 0, self.multi_send, start);
+        }
+    }
+
     fn sio_period(&self) -> u8 {
         if self.sio_control & 2 == 0 { 64 } else { 8 }
     }
@@ -534,6 +577,15 @@ impl Hardware {
     fn write_sio_control(&mut self, value: u16) {
         let previous = self.sio_control;
         self.sio_control = value & 0x7F8B;
+        if self.multiplayer() {
+            self.sio_control &= 0x6f03;
+            self.sio_bits_left = 0;
+            let start = value & 0x80 != 0;
+            self.multi_error = self.link.is_none() && start;
+            self.configure_link(start);
+            return;
+        }
+        self.configure_link(false);
         if value & 0x2080 != 0x0080 {
             self.sio_control &= !0x80;
             self.sio_bits_left = 0;
@@ -544,6 +596,10 @@ impl Hardware {
     }
 
     fn tick_sio(&mut self) {
+        if self.multiplayer() {
+            if let Some(port) = &self.link { port.tick(); }
+            return;
+        }
         if self.sio_bits_left == 0 || self.sio_control & 1 == 0 { return; }
         self.sio_divider -= 1;
         if self.sio_divider != 0 { return; }
@@ -567,7 +623,7 @@ impl Hardware {
         self.clock = self.clock.wrapping_add(1);
         // IME 可立即读回，CPU 的 IRQ 输入在后续周期采样。
         self.master_history = (self.master_history << 1) | u8::from(self.master);
-        if self.enable & self.flags == 0 {
+        if self.enable & self.interrupt_flags() == 0 {
             self.irq_age = 0;
             self.prescaled_irq_edge = false;
         } else if self.irq_age < HALT_WAKE_DELAY {
@@ -576,6 +632,7 @@ impl Hardware {
         self.tick_sio();
         let mut overflow = false;
         let mut sound_requests = 0u8;
+        let link_irq = self.interrupt_flags() & 0x80;
         for (i, t) in self.timers.iter_mut().enumerate() {
             if t.control & 0x80 == 0 { overflow = false; continue; }
             // 控制寄存器的启动效果在下一拍生效。
@@ -598,7 +655,7 @@ impl Hardware {
                 }
                 if t.control & 0x40 != 0 {
                     let irq = 1 << (3 + i);
-                    if self.enable & irq != 0 && self.enable & self.flags == 0 {
+                    if self.enable & irq != 0 && self.enable & (self.flags | link_irq) == 0 {
                         // Use the divider edge for CPU IRQ sampling and keep HALT on its own delay.
                         self.prescaled_irq_edge = matches!(t.control & 7, 1..=3)
                             && matches!(self.power, PowerMode::Running);

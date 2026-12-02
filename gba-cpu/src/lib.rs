@@ -1,6 +1,6 @@
 mod hardware;
 mod link;
-pub use link::{LinkPhase, LinkState, SioPeer};
+pub use link::{LinkCable, LinkPhase, LinkState, SioPeer};
 mod cpu_bus;
 mod cartridge_save;
 mod rtc;
@@ -458,8 +458,9 @@ impl Bus {
             0x0400_0202..=0x0400_0203 => {
                 self.hw.write(0x0400_0202, u16::from(value) << ((addr & 1) * 8));
             }
+            0x0400_0124..=0x0400_0127 if self.hw.multiplayer() => {}
             0x0400_0120..=0x0400_0123 | 0x0400_0128..=0x0400_012B
-                | 0x0400_0132..=0x0400_0133 | 0x0400_0200..=0x0400_0201
+                | 0x0400_0132..=0x0400_0135 | 0x0400_0200..=0x0400_0201
                 | 0x0400_0204..=0x0400_0205 | 0x0400_0208..=0x0400_0209 => {
                 let half = addr & !1;
                 let shift = (addr & 1) * 8;
