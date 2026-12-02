@@ -227,6 +227,7 @@ pub(crate) struct Hardware {
     dma_last_access: bool,
     pub(crate) dma_bus_value: u32,
     clock: u64,
+    pub(crate) sio_peer: Option<Box<dyn crate::SioPeer>>,
     sio_data: u32,
     sio_byte: u8,
     sio_control: u16,
@@ -543,11 +544,13 @@ impl Hardware {
         self.sio_divider -= 1;
         if self.sio_divider != 0 { return; }
         self.sio_divider = self.sio_period();
-        // Loopback shifts the outgoing MSB back into the low bit.
-        if self.sio_control & 0x1000 != 0 {
-            self.sio_data = self.sio_data.rotate_left(1);
+        let wide = self.sio_control & 0x1000 != 0;
+        let outgoing = if wide { self.sio_data >> 31 != 0 } else { self.sio_byte >> 7 != 0 };
+        let incoming = self.sio_peer.as_mut().map_or(outgoing, |peer| peer.exchange_bit(outgoing));
+        if wide {
+            self.sio_data = (self.sio_data << 1) | u32::from(incoming);
         } else {
-            self.sio_byte = self.sio_byte.rotate_left(1);
+            self.sio_byte = (self.sio_byte << 1) | u8::from(incoming);
         }
         self.sio_bits_left -= 1;
         if self.sio_bits_left == 0 {

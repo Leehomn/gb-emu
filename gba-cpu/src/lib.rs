@@ -1,4 +1,6 @@
 mod hardware;
+mod link;
+pub use link::{LinkPhase, LinkState, SioPeer};
 mod cpu_bus;
 mod cartridge_save;
 mod rtc;
@@ -153,6 +155,11 @@ pub struct Bus {
 }
 
 impl Bus {
+    /// Select the serial endpoint. With no endpoint, SO loops back into SI.
+    pub fn set_sio_peer(&mut self, peer: Option<Box<dyn SioPeer>>) {
+        self.hw.sio_peer = peer;
+    }
+
     pub fn new(program: &[u32]) -> Self {
         assert!(program.len() <= ROM_SIZE as usize / 4);
         let bytes = program.iter().flat_map(|word| word.to_le_bytes()).collect();
