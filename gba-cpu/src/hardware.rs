@@ -225,6 +225,7 @@ pub(crate) struct Hardware {
     dma_pending: u8,
     dma_unit: Option<DmaUnit>,
     dma_last_access: bool,
+    pub(crate) dma_bus_value: u32,
     clock: u64,
     sound_on: bool,
     sound_control: u16,
@@ -741,6 +742,7 @@ impl Bus {
                 self.start_dma_access(channel, dma.current_dest, DmaPhase::Write(self.hw.dma[channel].latch));
             }
             DmaPhase::Write(value) => {
+                self.hw.dma_bus_value = value;
                 let dest = dma.current_dest;
                 let eeprom = if channel == 3 && width == 2 && crate::Eeprom::addressed(dest, self.rom.len()) {
                     if let crate::CartridgeSave::Eeprom(eeprom) = &mut self.cartridge_save {

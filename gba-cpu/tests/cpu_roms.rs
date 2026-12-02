@@ -264,7 +264,7 @@ fn mgba_peripheral_and_edge_case_scores() {
         (3, "Timer count-up tests", 920, 936),
         (4, "Timer IRQ tests", 90, 90),
         (9, "DMA tests", 1244, 1244),
-        (12, "Misc. edge case tests", 10, 12),
+        (12, "Misc. edge case tests", 12, 12),
     ] {
         let (passes, total) = suite_result(index, name);
         assert_eq!(total, expected_total, "{name}");

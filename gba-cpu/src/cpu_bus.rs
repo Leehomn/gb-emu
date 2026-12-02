@@ -195,13 +195,14 @@ pub(crate) struct CpuBus<'a> {
     fetch_pending: bool,
     previous_data: Option<(u32, bool)>,
     read_data: bool,
+    data_after_dma: bool,
     jumped: bool,
 }
 
 impl<'a> CpuBus<'a> {
     pub fn new(bus: &'a mut Bus, pc: u32, width: u32, decoded: Option<u32>) -> Self {
         Self { bus, pc, width, decoded, fetched: None, fetch_pending: true,
-            previous_data: None, read_data: false, jumped: false }
+            previous_data: None, read_data: false, data_after_dma: false, jumped: false }
     }
 
     pub fn has_bios(&self) -> bool { self.bus.bios.is_some() }
@@ -263,6 +264,8 @@ impl<'a> CpuBus<'a> {
         self.fetch(sequential_code)?;
         self.bus.wait_for_dma()?;
         let after_dma = self.bus.hw.take_dma_bus_access();
+        // DMA can take the bus between the instruction fetch and its data access.
+        self.data_after_dma = after_dma;
         let sequential = !after_dma && self.previous_data == Some((addr, write)) && addr & 0x00FF_FFFF != 0;
         self.previous_data = Some((addr.wrapping_add(width), write));
         self.read_data |= !write;
@@ -281,6 +284,7 @@ impl<'a> CpuBus<'a> {
         if addr < 0x4000 && self.pc >= 0x4000 {
             return self.bus.bios_latch;
         }
+        if self.data_after_dma { return self.bus.hw.dma_bus_value; }
         let fetched = self.fetched.unwrap_or(0);
         if self.width == 4 { return fetched; }
         let decoded = self.decoded.unwrap_or(fetched);
