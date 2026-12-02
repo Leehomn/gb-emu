@@ -1,6 +1,8 @@
 /// Exchange one outgoing SO bit for the SI bit sampled at the same clock edge.
 pub trait SioPeer: Send + Sync {
     fn exchange_bit(&mut self, outgoing: bool) -> bool;
+    /// Poll a remote UART data bit when this endpoint has nothing to transmit.
+    fn receive_bit(&mut self) -> Option<bool> { None }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

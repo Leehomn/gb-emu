@@ -416,6 +416,7 @@ impl Bus {
         if (0x0E00_0000..0x1000_0000).contains(&addr) {
             return Ok(self.cartridge_save.read_byte(addr, self.hw.clock()));
         }
+        if addr == 0x0400_012B && self.hw.uart() { return Ok(0); }
         if let Some(value) = self.io_read(addr & !1) {
             return Ok((value >> ((addr & 1) * 8)) as u8);
         }
@@ -458,13 +459,15 @@ impl Bus {
             0x0400_0202..=0x0400_0203 => {
                 self.hw.write(0x0400_0202, u16::from(value) << ((addr & 1) * 8));
             }
+            0x0400_012A if self.hw.uart() => { self.hw.write(addr, u16::from(value)); }
+            0x0400_012B if self.hw.uart() => {}
             0x0400_0124..=0x0400_0127 if self.hw.multiplayer() => {}
             0x0400_0120..=0x0400_0123 | 0x0400_0128..=0x0400_012B
                 | 0x0400_0132..=0x0400_0135 | 0x0400_0200..=0x0400_0201
                 | 0x0400_0204..=0x0400_0205 | 0x0400_0208..=0x0400_0209 => {
                 let half = addr & !1;
                 let shift = (addr & 1) * 8;
-                let old = self.io_read(half).unwrap_or(0);
+                let old = if half == 0x0400_0134 { self.hw.rcnt } else { self.io_read(half).unwrap_or(0) };
                 self.io_write(half, (old & !(0xFF << shift)) | (u16::from(value) << shift));
             }
             _ => return Err(Fault::Unmapped(addr)),

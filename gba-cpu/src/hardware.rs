@@ -1,6 +1,18 @@
 use crate::{Bus, Fault};
 use crate::cpu_bus::{gamepak_rom, vacant_gamepak_halfword};
 use std::collections::VecDeque;
+use std::sync::{Mutex, atomic::{AtomicBool, Ordering}};
+
+#[derive(Default)]
+struct Uart {
+    tx: VecDeque<u8>,
+    rx: Mutex<VecDeque<u8>>,
+    pending: Option<u8>,
+    tx_bit: u8,
+    rx_bit: u8,
+    rx_shift: u8,
+    cycles: u16,
+}
 
 const LINE_CYCLES: u16 = 1232;
 const HBLANK_START: u16 = 1006;
@@ -234,7 +246,10 @@ pub(crate) struct Hardware {
     sio_data: u32,
     sio_byte: u8,
     sio_control: u16,
-    rcnt: u16,
+    pub(crate) rcnt: u16,
+    gp_si: bool,
+    uart_state: Uart,
+    uart_read_irq: AtomicBool,
     sio_bits_left: u8,
     sio_divider: u8,
     sound_on: bool,
@@ -355,6 +370,17 @@ impl Hardware {
                 let slot = ((addr - 0x0400_0120) / 2) as usize;
                 self.link.as_ref().map_or(0xffff, |port| port.received(slot))
             }
+            0x0400_0128 if self.uart() => self.sio_control | self.uart_status(),
+            0x0400_012A if self.uart() => {
+                if self.sio_control & 0x0800 == 0 { u16::from(self.sio_byte) } else {
+                    let mut rx = self.uart_state.rx.lock().unwrap();
+                    let byte = rx.pop_front();
+                    if byte.is_some() && rx.is_empty() && self.sio_control & 0x4000 != 0 {
+                        self.uart_read_irq.store(true, Ordering::Relaxed);
+                    }
+                    u16::from(byte.unwrap_or(0))
+                }
+            }
             0x0400_0128 if self.multiplayer() => self.sio_control & 0x6f03
                 | self.link.as_ref().map_or(u16::from(self.multi_error) << 6, |port| port.status()),
             0x0400_012A if self.multiplayer() => self.multi_send,
@@ -374,6 +400,11 @@ impl Hardware {
             0x0400_012A => u16::from(self.sio_byte),
             // Pin levels (bits 0–3) read zero until the link layer supplies them.
             // Bit 15 selects GP/JOY outside SIO; only its stored value is modeled.
+            0x0400_0134 if self.general_purpose() => {
+                let outputs = self.rcnt >> 4 & 15;
+                let si = u16::from(self.sio_peer.is_some() && self.gp_si) << 2;
+                (self.rcnt & 0x81f0) | (self.rcnt & outputs) | (si & !outputs)
+            }
             0x0400_0134 => self.rcnt & 0xC1F0,
             0x0400_0132 => self.key_control,
             0x0400_0200 => self.enable,
@@ -472,17 +503,18 @@ impl Hardware {
             0x0400_0120 => self.sio_data = (self.sio_data & 0xFFFF_0000) | u32::from(value),
             0x0400_0122 => self.sio_data = (self.sio_data & 0xFFFF) | (u32::from(value) << 16),
             0x0400_0128 => self.write_sio_control(value),
-            0x0400_012A => self.sio_byte = value as u8,
-            // Ignore writes to the pin levels (bits 0–3) and read-only bits 9–13.
-            0x0400_0134 => {
-                self.rcnt = value & 0xC1F0;
-                self.configure_link(false);
+            0x0400_012A if self.uart() => {
+                if self.sio_control & 0x0400 != 0 { self.enqueue_uart(value as u8); }
+                else { self.uart_state.pending = Some(value as u8); }
             }
+            0x0400_012A => self.sio_byte = value as u8,
+            0x0400_0134 => self.write_rcnt(value),
             0x0400_0132 => self.key_control = value & 0xC3FF,
             0x0400_0200 => self.enable = value & 0x3FFF,
             0x0400_0202 => {
                 self.flags &= !value;
                 if value & 0x80 != 0 {
+                    self.uart_read_irq.store(false, Ordering::Relaxed);
                     if let Some(port) = &self.link { port.clear_irq(); }
                 }
             }
@@ -551,13 +583,81 @@ impl Hardware {
     }
 
     fn interrupt_flags(&self) -> u16 {
-        self.flags | (u16::from(self.link.as_ref().is_some_and(|port| port.irq())) << 7)
+        self.flags | (u16::from(self.uart_read_irq.load(Ordering::Relaxed) || self.link.as_ref().is_some_and(|port| port.irq())) << 7)
     }
 
     pub(crate) fn attach_link(&mut self, port: crate::link::LinkPort) {
         self.flags = self.interrupt_flags();
         self.link = Some(port);
         self.configure_link(false);
+    }
+
+    fn general_purpose(&self) -> bool { self.rcnt & 0xc000 == 0x8000 }
+
+    pub(crate) fn uart(&self) -> bool {
+        self.rcnt & 0x8000 == 0 && self.sio_control & 0x3000 == 0x3000
+    }
+
+    fn write_rcnt(&mut self, value: u16) {
+        let old = self.rcnt;
+        let gp = value & 0xc000 == 0x8000;
+        self.rcnt = value & if gp { 0x81ff } else { 0xc1f0 };
+        if (old ^ value) & 0x8000 != 0 || (value & 0x8000 != 0 && (old ^ value) & 0x4000 != 0) {
+            self.sio_bits_left = 0;
+            self.sio_divider = 0;
+            if self.sio_control & 0x3000 != 0x3000 { self.sio_control &= !0x80; }
+            self.uart_state = Uart::default();
+            self.gp_si = false;
+        } else if gp && self.sio_peer.is_none() && old & 0x44 == 4 && value & 0x144 == 0x100 {
+            // A disconnected endpoint can inject SI edges through its pin latch.
+            self.flags |= 0x80;
+        }
+        self.configure_link(false);
+    }
+
+    fn uart_status(&self) -> u16 {
+        (u16::from(!self.uart_state.tx.is_empty()) << 4)
+            | (u16::from(self.uart_state.rx.lock().unwrap().is_empty()) << 5)
+    }
+
+    fn enqueue_uart(&mut self, byte: u8) {
+        if self.uart_state.tx.is_empty() {
+            self.uart_state.cycles = 0;
+            if self.sio_control & 0x4000 != 0 { self.flags |= 0x80; }
+        }
+        self.uart_state.tx.push_back(byte);
+    }
+
+    fn tick_uart(&mut self) {
+        let control = self.sio_control;
+        let state = &mut self.uart_state;
+        let sending = control & 0x400 != 0 && !state.tx.is_empty();
+        if !sending && (control & 0x800 == 0 || self.sio_peer.is_none()) { return; }
+        state.cycles += 1;
+        if state.cycles < [1747, 437, 291, 146][usize::from(control & 3)] { return; }
+        state.cycles = 0;
+        let width = if control & 0x80 != 0 { 8 } else { 7 };
+        let incoming = if sending {
+            let bit = state.tx[0] & (1 << state.tx_bit) != 0;
+            state.tx_bit += 1;
+            if state.tx_bit == width {
+                state.tx.pop_front();
+                state.tx_bit = 0;
+            }
+            Some(self.sio_peer.as_mut().map_or(bit, |peer| peer.exchange_bit(bit)))
+        } else {
+            self.sio_peer.as_mut().and_then(|peer| peer.receive_bit())
+        };
+        if let Some(bit) = incoming.filter(|_| control & 0x800 != 0) {
+            state.rx_shift |= u8::from(bit) << state.rx_bit;
+            state.rx_bit += 1;
+            if state.rx_bit == width {
+                self.sio_byte = state.rx_shift;
+                state.rx.get_mut().unwrap().push_back(state.rx_shift);
+                state.rx_shift = 0;
+                state.rx_bit = 0;
+            }
+        }
     }
 
     pub(crate) fn multiplayer(&self) -> bool {
@@ -576,7 +676,28 @@ impl Hardware {
 
     fn write_sio_control(&mut self, value: u16) {
         let previous = self.sio_control;
-        self.sio_control = value & 0x7F8B;
+        if (previous ^ value) & 0x3000 != 0 {
+            self.uart_state = Uart::default();
+            self.sio_bits_left = 0;
+            self.sio_divider = 0;
+        }
+        self.sio_control = value & if value & 0x3000 == 0x3000 { 0x7f8f } else { 0x7f8b };
+        if self.rcnt & 0x8000 != 0 { return; }
+        if self.uart() {
+            self.configure_link(false);
+            if (previous ^ value) & 0x80 != 0 {
+                self.uart_state.tx_bit = 0;
+                self.uart_state.cycles = 0;
+            }
+            if (previous ^ value) & 0x880 != 0 {
+                self.uart_state.rx_bit = 0;
+                self.uart_state.rx_shift = 0;
+            }
+            if value & 0x400 != 0 {
+                if let Some(byte) = self.uart_state.pending.take() { self.enqueue_uart(byte); }
+            }
+            return;
+        }
         if self.multiplayer() {
             self.sio_control &= 0x6f03;
             self.sio_bits_left = 0;
@@ -589,13 +710,23 @@ impl Hardware {
         if value & 0x2080 != 0x0080 {
             self.sio_control &= !0x80;
             self.sio_bits_left = 0;
-        } else if (previous ^ value) & 0x1081 != 0 {
+        } else if (previous ^ value) & 0x3081 != 0 {
             self.sio_bits_left = if value & 0x1000 == 0 { 8 } else { 32 };
             self.sio_divider = self.sio_period();
         }
     }
 
     fn tick_sio(&mut self) {
+        if self.rcnt & 0x8000 != 0 {
+            if self.general_purpose() {
+                let so = self.rcnt & 0x88 == 0x88;
+                let si = self.sio_peer.as_mut().is_some_and(|peer| peer.exchange_bit(so));
+                if self.rcnt & 0x140 == 0x100 && self.gp_si && !si { self.flags |= 0x80; }
+                self.gp_si = si;
+            }
+            return;
+        }
+        if self.uart() { self.tick_uart(); return; }
         if self.multiplayer() {
             if let Some(port) = &self.link { port.tick(); }
             return;
