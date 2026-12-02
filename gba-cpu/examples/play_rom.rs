@@ -9,8 +9,10 @@ use std::path::{Path, PathBuf};
 
 fn main() -> Result<(), String> {
     let mut paths = std::env::args_os().skip(1);
-    const USAGE: &str = "用法：play_rom [--rom] <游戏.gba> [BIOS.bin]";
-    let first = paths.next().ok_or(USAGE)?;
+    const USAGE: &str = "用法：play_rom [--rtc] [--rom] <游戏.gba> [BIOS.bin]";
+    let mut first = paths.next().ok_or(USAGE)?;
+    let rtc_enabled = first == "--rtc";
+    if rtc_enabled { first = paths.next().ok_or(USAGE)?; }
     let path = PathBuf::from(if first == "--rom" { paths.next().ok_or(USAGE)? } else { first });
     let bios = paths.next();
     if paths.next().is_some() { return Err(USAGE.into()); }
@@ -20,6 +22,21 @@ fn main() -> Result<(), String> {
     let mut bus = Bus::from_rom(rom).map_err(|e| format!("{e:?}"))?;
     let save = save_path(&path);
     let initial_save = load_save(&mut bus, &save)?;
+    let rtc_path = save.with_extension("rtc");
+    if rtc_enabled {
+        let now = unix_seconds()?;
+        bus.enable_rtc(now);
+        match File::open(&rtc_path) {
+            Ok(file) => {
+                let mut data = Vec::new();
+                file.take(20).read_to_end(&mut data).map_err(|error| error.to_string())?;
+                bus.restore_rtc(&data).map_err(|_| format!("无效的 RTC 存档：{}", rtc_path.display()))?;
+                bus.tick_to(now);
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error.to_string()),
+        }
+    }
     let mut cpu = if let Some(path) = bios {
         let mut bytes = Vec::new();
         File::open(path).map_err(|e| e.to_string())?
@@ -42,6 +59,9 @@ fn main() -> Result<(), String> {
             mask | if window.is_key_down(key) { 1 << i } else { 0 }
         });
         bus.set_keys(keys);
+        if rtc_enabled {
+            match unix_seconds() { Ok(now) => bus.tick_to(now), Err(error) => break Err(error) }
+        }
         if let Err(error) = cpu.run_frame(&mut bus) {
             break Err(format!("PC {:#010X}: {error:?}", cpu.pc()));
         }
@@ -56,7 +76,11 @@ fn main() -> Result<(), String> {
             break Err(error.to_string());
         }
     };
-    match (play_result, store_save(&bus, &save, &initial_save)) {
+    let saved = store_save(&bus, &save, &initial_save).and_then(|()| match bus.rtc_save() {
+        Some(data) => store_bytes(&rtc_path, &data),
+        None => Ok(()),
+    });
+    match (play_result, saved) {
         (Err(play_error), Err(save_error)) => Err(format!("{play_error}\n{save_error}")),
         (result, Ok(())) => result,
         (Ok(()), Err(save_error)) => Err(save_error),
@@ -67,6 +91,11 @@ fn save_path(rom: &Path) -> PathBuf {
     let mut path = rom.as_os_str().to_os_string();
     path.push(".sav");
     path.into()
+}
+
+fn unix_seconds() -> Result<u64, String> {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
+        .map(|duration| duration.as_secs()).map_err(|error| error.to_string())
 }
 
 fn load_save(bus: &mut Bus, path: &Path) -> Result<Vec<u8>, String> {
@@ -87,6 +116,10 @@ fn load_save(bus: &mut Bus, path: &Path) -> Result<Vec<u8>, String> {
 fn store_save(bus: &Bus, path: &Path, initial: &[u8]) -> Result<(), String> {
     let data = bus.save_data();
     if data == initial { return Ok(()); }
+    store_bytes(path, data)
+}
+
+fn store_bytes(path: &Path, data: &[u8]) -> Result<(), String> {
     let error_message = |error| format!("保存存档 {} 失败：{error}", path.display());
     let mut attempt = 0u64;
     let (pending, mut file) = loop {

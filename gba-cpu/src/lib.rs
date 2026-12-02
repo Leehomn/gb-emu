@@ -1,6 +1,7 @@
 mod hardware;
 mod cpu_bus;
 mod cartridge_save;
+mod rtc;
 mod audio;
 use std::ops::Range;
 use cartridge_save::{CartridgeSave, Eeprom};
@@ -50,6 +51,7 @@ pub enum Fault {
     RomTooLarge(usize),
     StepLimit,
     InvalidSaveSize(usize),
+    InvalidRtcSave,
     InvalidBiosSize(usize),
 }
 
@@ -142,6 +144,7 @@ pub struct Bus {
     gamepak_prefetch: cpu_bus::GamePakPrefetch,
     iwram: Box<[u8]>,
     cartridge_save: CartridgeSave,
+    rtc: Option<rtc::Rtc>,
     palette: [u8; 1024],
     oam: [u8; 1024],
     scanout: Box<[u8]>,
@@ -181,6 +184,7 @@ impl Bus {
             gamepak_prefetch: cpu_bus::GamePakPrefetch::default(),
             iwram: vec![0; 32 * 1024].into_boxed_slice(),
             cartridge_save: CartridgeSave::from_rom(&rom),
+            rtc: None,
             palette: [0; 1024],
             oam: [0; 1024],
             scanout: vec![0; WIDTH * HEIGHT * 3].into_boxed_slice(),
@@ -372,6 +376,7 @@ impl Bus {
 
     pub fn read_half(&self, addr: u32) -> Result<u16, Fault> {
         if addr & 1 != 0 { return Err(Fault::Unaligned(addr)); }
+        if let Some(value) = self.rtc.as_ref().and_then(|rtc| rtc.read(addr)) { return Ok(value.into()); }
         if let Some(value) = self.io_read(addr) { return Ok(value); }
         if let CartridgeSave::Eeprom(eeprom) = &self.cartridge_save {
             if Eeprom::addressed(addr, self.rom.len()) {
@@ -383,6 +388,7 @@ impl Bus {
 
     pub fn write_half(&mut self, addr: u32, value: u16) -> Result<(), Fault> {
         if addr & 1 != 0 { return Err(Fault::Unaligned(addr)); }
+        if self.rtc.as_mut().is_some_and(|rtc| rtc.write(addr, value as u8)) { return Ok(()); }
         if matches!(addr, 0x0400_0006 | KEYINPUT) { return Err(Fault::ReadOnly(addr)); }
         if self.io_write(addr, value) { return Ok(()); }
         let data = value.to_le_bytes();
@@ -397,6 +403,9 @@ impl Bus {
     }
 
     pub fn read_byte(&self, addr: u32) -> Result<u8, Fault> {
+        if let Some(value) = self.rtc.as_ref().and_then(|rtc| rtc.read(addr & !1)) {
+            return Ok(if addr & 1 == 0 { value } else { 0 });
+        }
         if (0x0E00_0000..0x1000_0000).contains(&addr) {
             return Ok(self.cartridge_save.read_byte(addr, self.hw.clock()));
         }
@@ -407,6 +416,12 @@ impl Bus {
     }
 
     pub fn write_byte(&mut self, addr: u32, value: u8) -> Result<(), Fault> {
+        if (rtc::DATA..rtc::DATA + 6).contains(&addr) {
+            if let Some(rtc) = &mut self.rtc {
+                if addr & 1 == 0 { rtc.write(addr, value); }
+                return Ok(());
+            }
+        }
         match addr {
             RAM_START..=0x02FF_FFFF => self.ram[(addr as usize) & (RAM_SIZE - 1)] = value,
             0x0300_0000..=0x03FF_FFFF => self.iwram[(addr & 0x7FFF) as usize] = value,
@@ -456,6 +471,22 @@ impl Bus {
 
     /// 导出卡带存档芯片的原始数据。
     pub fn save_data(&self) -> &[u8] { self.cartridge_save.data() }
+
+    pub fn enable_rtc(&mut self, unix_seconds: u64) {
+        self.rtc.get_or_insert_with(|| rtc::Rtc::new(unix_seconds));
+    }
+
+    pub fn tick_to(&mut self, unix_seconds: u64) {
+        if let Some(rtc) = &mut self.rtc { rtc.tick_to(unix_seconds); }
+    }
+
+    pub fn rtc_save(&self) -> Option<[u8; 19]> { self.rtc.as_ref().map(rtc::Rtc::save) }
+
+    pub fn restore_rtc(&mut self, data: &[u8]) -> Result<(), Fault> {
+        let rtc = self.rtc.as_mut().ok_or(Fault::InvalidRtcSave)?;
+        *rtc = rtc::Rtc::restore(data)?;
+        Ok(())
+    }
 
     /// 恢复与卡带存档芯片大小匹配的原始数据。
     pub fn restore_save(&mut self, data: &[u8]) -> Result<(), Fault> {
