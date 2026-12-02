@@ -12,7 +12,7 @@
 | **Game Boy Color** | 用同一个播放器载入带 CGB 标记的卡带，自动切换彩色模式 | 彩色图层、显存与工作内存分区、双倍速、普通及 HBlank 显存 DMA |
 | **Game Boy Advance** | 在 [GBA 播放页](https://leehomn.github.io/gb-emu/gba-cpu/web/)选择本地 `.gba` 文件 | 独立的 Rust/Wasm 核心，已接入 ARM/Thumb、Mode 0–5、定时器、中断、DMA、声音和 SRAM/Flash/EEPROM 存档 |
 
-GBA 串口已实现普通模式（8/32 位回环与中断）和多人模式（2~4 实例互联、时隙轮转与完成中断），作为「单进程多实例」的内部接口提供，供开发与测试使用。
+GBA 串口已实现普通模式（8/32 位回环与中断）、多人模式（2~4 实例互联、时隙轮转与完成中断）、UART 模式（收发队列、四档波特率、7/8 位与状态/中断标志）和通用模式（4 位引脚读写与 SI 边沿中断），作为「单进程多实例」的内部接口提供，供开发与测试使用。
 
 GBA 网页支持键盘和触屏，声音通过「开启声音」打开。载入同一份 ROM 可恢复浏览器存档，也可以手动导入或导出 `.sav`。需要 BIOS 的卡带可在载入前选择自备文件。
 
@@ -29,7 +29,7 @@ GBA 网页支持键盘和触屏，声音通过「开启声音」打开。载入�
 | GBA | [mGBA Test Suite](https://github.com/mgba-emu/suite) | [双 BIOS 基线](gba-cpu/README.md#cpu-时序和-bios-验收)：移位 **140/140**，进借位 **93/93**，长乘法 **72/72**，时序 **1954/2020**，内存 **1552/1552**，BIOS 数学 **615/615**，定时器计数 **936/936**，其他边界 **12/12** |
 | GBA | [NanoBoyAdvance 显存时序 ROM](https://github.com/nba-emu/hw-test/tree/master/ppu/ram-access-timing) | 背景显存 **11 组**、精灵 **14 组**、调色板 **3 组**、显示控制 **4 组**。逐拍访问测试每组测量 **1,231 个位置** |
 
-GBA 最近一次整套回归通过 **135 项**。Tonc 示例和开源 Pong 已验证画面与输入。mGBA 套件使用开源替代 BIOS。Mode 1 混合背景通过了项目内的 CPU、DMA 和消隐边界用例，逐拍真机对照仍待完成。 [GBA 验证与复现步骤](./gba-cpu/README.md)
+GBA 最近一次整套回归通过 **147 项**。Tonc 示例和开源 Pong 已验证画面与输入。mGBA 套件使用开源替代 BIOS。Mode 1 混合背景通过了项目内的 CPU、DMA 和消隐边界用例，逐拍真机对照仍待完成。 [GBA 验证与复现步骤](./gba-cpu/README.md)
 
 ## 本地运行
 
