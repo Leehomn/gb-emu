@@ -227,6 +227,11 @@ pub(crate) struct Hardware {
     dma_last_access: bool,
     pub(crate) dma_bus_value: u32,
     clock: u64,
+    sio_data: u32,
+    sio_byte: u8,
+    sio_control: u16,
+    sio_bits_left: u8,
+    sio_divider: u8,
     sound_on: bool,
     sound_control: u16,
     psg: crate::audio::Psg,
@@ -341,6 +346,21 @@ impl Hardware {
             0x0400_0082 => self.sound_control,
             0x0400_0084 => (u16::from(self.sound_on) << 7) | self.psg.status(),
             0x0400_0088 => self.bias_control(),
+            0x0400_0120 => self.sio_data as u16,
+            0x0400_0122 => (self.sio_data >> 16) as u16,
+            0x0400_0128 => {
+                // The loopback cable connects the outgoing SO level to SI.
+                let si = if self.sio_bits_left == 0 || self.sio_control & 1 == 0 {
+                    (self.sio_control >> 3) & 1
+                } else if self.sio_control & 0x1000 != 0 {
+                    (self.sio_data >> 31) as u16
+                } else {
+                    u16::from(self.sio_byte >> 7)
+                };
+                self.sio_control | (si << 2)
+            }
+            0x0400_012A => u16::from(self.sio_byte),
+            0x0400_0134 => 0,
             0x0400_0132 => self.key_control,
             0x0400_0200 => self.enable,
             0x0400_0202 => self.flags,
@@ -430,6 +450,11 @@ impl Hardware {
                     if fifo.len() < 32 { fifo.push_back(byte as i8); }
                 }
             }
+            0x0400_0120 => self.sio_data = (self.sio_data & 0xFFFF_0000) | u32::from(value),
+            0x0400_0122 => self.sio_data = (self.sio_data & 0xFFFF) | (u32::from(value) << 16),
+            0x0400_0128 => self.write_sio_control(value),
+            0x0400_012A => self.sio_byte = value as u8,
+            0x0400_0134 => {},
             0x0400_0132 => self.key_control = value & 0xC3FF,
             0x0400_0200 => self.enable = value & 0x3FFF,
             0x0400_0202 => self.flags &= !value,
@@ -497,6 +522,40 @@ impl Hardware {
         stereo
     }
 
+    fn sio_period(&self) -> u8 {
+        if self.sio_control & 2 == 0 { 64 } else { 8 }
+    }
+
+    fn write_sio_control(&mut self, value: u16) {
+        let previous = self.sio_control;
+        self.sio_control = value & 0x7F8B;
+        if value & 0x2080 != 0x0080 {
+            self.sio_control &= !0x80;
+            self.sio_bits_left = 0;
+        } else if (previous ^ value) & 0x1081 != 0 {
+            self.sio_bits_left = if value & 0x1000 == 0 { 8 } else { 32 };
+            self.sio_divider = self.sio_period();
+        }
+    }
+
+    fn tick_sio(&mut self) {
+        if self.sio_bits_left == 0 || self.sio_control & 1 == 0 { return; }
+        self.sio_divider -= 1;
+        if self.sio_divider != 0 { return; }
+        self.sio_divider = self.sio_period();
+        // Loopback shifts the outgoing MSB back into the low bit.
+        if self.sio_control & 0x1000 != 0 {
+            self.sio_data = self.sio_data.rotate_left(1);
+        } else {
+            self.sio_byte = self.sio_byte.rotate_left(1);
+        }
+        self.sio_bits_left -= 1;
+        if self.sio_bits_left == 0 {
+            self.sio_control &= !0x80;
+            if self.sio_control & 0x4000 != 0 { self.flags |= 1 << 7; }
+        }
+    }
+
     fn tick(&mut self) -> Option<u16> {
         self.clock = self.clock.wrapping_add(1);
         // IME 可立即读回，CPU 的 IRQ 输入在后续周期采样。
@@ -507,6 +566,7 @@ impl Hardware {
         } else if self.irq_age < HALT_WAKE_DELAY {
             self.irq_age += 1;
         }
+        self.tick_sio();
         let mut overflow = false;
         let mut sound_requests = 0u8;
         for (i, t) in self.timers.iter_mut().enumerate() {
