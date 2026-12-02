@@ -506,6 +506,15 @@ window.addEventListener("message", async (e)=>{
   }
 });
 
+/* 通过 URL ?game= 参数自动启动（作品站首页掌机屏幕目录跳转用） */
+(function(){
+  const p = new URLSearchParams(location.search);
+  const game = p.get("game");
+  if(game && ROMS_B64[game]){
+    (async()=>{ await wasmReady; startGame(b64toRom(ROMS_B64[game])); })();
+  }
+})();
+
 </script>
 </body>
 </html>
