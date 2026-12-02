@@ -8,6 +8,7 @@ const FLASH_ERASE_CYCLES: u64 = 30_000;
 const EEPROM_WRITE_CYCLES: u64 = 108_368;
 
 pub(crate) enum CartridgeSave {
+    None,
     Sram(Box<[u8]>),
     Flash(Flash),
     Eeprom(Eeprom),
@@ -29,14 +30,18 @@ impl CartridgeSave {
                     return Self::Flash(Flash::new(1));
                 }
                 b'E' if has_version_tag(suffix, b"EEPROM_V") => return Self::Eeprom(Eeprom::default()),
+                b'S' if has_version_tag(suffix, b"SRAM_V") || has_version_tag(suffix, b"SRAM_F_V") => {
+                    return Self::Sram(vec![0xFF; 32 * 1024].into_boxed_slice());
+                }
                 _ => {}
             }
         }
-        Self::Sram(vec![0xFF; 32 * 1024].into_boxed_slice())
+        Self::None
     }
 
     pub(crate) fn data(&self) -> &[u8] {
         match self {
+            Self::None => &[],
             Self::Sram(data) => data,
             Self::Flash(flash) => &flash.data,
             Self::Eeprom(eeprom) => &eeprom.data,
@@ -45,6 +50,7 @@ impl CartridgeSave {
 
     pub(crate) fn restore(&mut self, data: &[u8]) -> Result<(), Fault> {
         let storage: &mut [u8] = match self {
+            Self::None if data.is_empty() => return Ok(()),
             Self::Sram(storage) if storage.len() == data.len() => storage,
             Self::Flash(flash) if flash.data.len() == data.len() => {
                 flash.reset();
@@ -65,7 +71,7 @@ impl CartridgeSave {
         match self {
             Self::Sram(data) => data[(addr & 0x7FFF) as usize],
             Self::Flash(flash) => flash.read(addr as u16, clock),
-            Self::Eeprom(_) => 0xFF,
+            Self::None | Self::Eeprom(_) => 0xFF,
         }
     }
 
@@ -73,7 +79,7 @@ impl CartridgeSave {
         match self {
             Self::Sram(data) => data[(addr & 0x7FFF) as usize] = value,
             Self::Flash(flash) => flash.write(addr as u16, value, clock),
-            Self::Eeprom(_) => {}
+            Self::None | Self::Eeprom(_) => {}
         }
     }
 }

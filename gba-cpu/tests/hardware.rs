@@ -103,9 +103,9 @@ fn vblank_starts_dma_and_sets_both_interrupt_flags() {
 
 #[test]
 fn cartridge_sram_survives_new_bus_when_restored() {
-    let mut bus = Bus::new(&[]);
+    let mut bus = Bus::from_rom(b"SRAM_V113".to_vec()).unwrap();
     bus.write_byte(0x0E00_0012, 0xA5).unwrap();
-    let mut restarted = Bus::new(&[]);
+    let mut restarted = Bus::from_rom(b"SRAM_V113".to_vec()).unwrap();
     restarted.restore_sram(bus.sram()).unwrap();
     assert_eq!(restarted.read_byte(0x0E00_8012).unwrap(), 0xA5);
 }
@@ -240,7 +240,7 @@ fn dma_uses_byte_wide_sram_bus_for_reads_and_writes() {
     const IWRAM: u32 = 0x0300_0000;
     const SRAM: u32 = 0x0E00_0000;
     for (channel, mirror, word) in [(1, 0, false), (2, 0x0100_0000, true), (3, 0, true), (3, 0x0100_0000, false)] {
-        let mut bus = Bus::new(&[]);
+        let mut bus = Bus::from_rom(b"SRAM_V113".to_vec()).unwrap();
         let dma = 0x0400_00B0 + 12 * channel;
         let control = if word { 0x8400_0001 } else { 0x8000_0001 };
         bus.write_byte(SRAM, 0x47).unwrap();

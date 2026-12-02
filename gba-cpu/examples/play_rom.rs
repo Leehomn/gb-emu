@@ -116,14 +116,20 @@ mod tests {
         ));
         std::fs::create_dir(&directory).unwrap();
         let path = save_path(&directory.join("卡带.gba"));
-        let mut bus = Bus::new(&[]);
+        let mut untagged = Bus::new(&[]);
+        let initial = load_save(&mut untagged, &path).unwrap();
+        untagged.write_byte(0x0E00_0001, 0x76).unwrap();
+        store_save(&untagged, &path, &initial).unwrap();
+        assert!(!path.exists());
+
+        let mut bus = Bus::from_rom(b"SRAM_V113".to_vec()).unwrap();
         let initial = load_save(&mut bus, &path).unwrap();
         store_save(&bus, &path, &initial).unwrap();
         assert!(!path.exists());
         bus.write_byte(0x0E00_0001, 0x76).unwrap();
         store_save(&bus, &path, &initial).unwrap();
 
-        let mut reopened = Bus::new(&[]);
+        let mut reopened = Bus::from_rom(b"SRAM_V113".to_vec()).unwrap();
         let previous = load_save(&mut reopened, &path).unwrap();
         assert_eq!(reopened.read_byte(0x0E00_0001), Ok(0x76));
         reopened.write_byte(0x0E00_0001, 0x21).unwrap();

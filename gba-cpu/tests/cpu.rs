@@ -453,7 +453,10 @@ fn cartridge_load_reads_bios_latch_and_unpopulated_rom_pattern() {
     let mut bios = vec![0; 0x4000];
     bios[0..4].copy_from_slice(&0xE12F_FF10u32.to_le_bytes()); // BX r0。
     bios[8..12].copy_from_slice(&0xAABB_CCDDu32.to_le_bytes());
-    let mut bus = Bus::new(&[0xE591_2000, 0xE593_4000, 0xE595_6000]);
+    let mut rom: Vec<u8> = [0xE591_2000u32, 0xE593_4000, 0xE595_6000].into_iter()
+        .flat_map(u32::to_le_bytes).collect();
+    rom.extend_from_slice(b"SRAM_V113");
+    let mut bus = Bus::from_rom(rom).unwrap();
     bus.load_bios(bios).unwrap();
     bus.write_byte(0x0E00_0003, 0xA7).unwrap();
     let mut cpu = Cpu::from_reset();
@@ -717,7 +720,7 @@ fn block_transfers_keep_sram_byte_lanes_but_align_work_ram() {
     for thumb in [false, true] {
         for region in [SRAM, SRAM + 0x0100_0000, RAM] {
             for lane in 1..=3 {
-                let mut bus = Bus::new(&[]);
+                let mut bus = Bus::from_rom(b"SRAM_V113".to_vec()).unwrap();
                 for (offset, value) in [0x47, 0x61, 0x6D, 0x65, 0x12, 0x34, 0x56, 0x78].into_iter().enumerate() {
                     bus.write_byte(region + offset as u32, value).unwrap();
                 }

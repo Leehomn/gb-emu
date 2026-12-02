@@ -5,6 +5,27 @@ const EEPROM: u32 = 0x0DFF_FF00;
 const DMA3: u32 = 0x0400_00D4;
 const IWRAM: u32 = 0x0300_0000;
 
+#[test]
+fn untagged_rom_ignores_cpu_and_dma_save_writes() {
+    let mut bus = Bus::from_rom(vec![0; 4]).unwrap();
+    assert!(bus.save_data().is_empty());
+    bus.write_byte(BACKUP, 0x12).unwrap();
+    assert!(bus.save_data().is_empty());
+    assert_eq!(bus.read_byte(BACKUP), Ok(0xFF));
+
+    bus.write_half(IWRAM, 0x3456).unwrap();
+    dma_halfwords(&mut bus, IWRAM, BACKUP, 1);
+    assert!(bus.save_data().is_empty());
+    assert_eq!(bus.read_byte(BACKUP), Ok(0xFF));
+}
+
+#[test]
+fn untagged_rom_accepts_only_empty_save_data() {
+    let mut bus = Bus::from_rom(vec![0; 4]).unwrap();
+    assert_eq!(bus.restore_save(&[0x12]), Err(Fault::InvalidSaveSize(1)));
+    assert_eq!(bus.restore_save(&[]), Ok(()));
+}
+
 fn flash_command(bus: &mut Bus, command: u8) {
     bus.write_byte(BACKUP + 0x5555, 0xAA).unwrap();
     bus.write_byte(BACKUP + 0x2AAA, 0x55).unwrap();
