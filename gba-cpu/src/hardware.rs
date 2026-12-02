@@ -330,7 +330,11 @@ impl Hardware {
             }
             0x0400_00B0..=0x0400_00DE => {
                 let offset = addr - 0x0400_00B0;
-                if offset % 12 == 10 { self.dma[(offset / 12) as usize].control } else { 0 }
+                match offset % 12 {
+                    8 => 0,
+                    10 => self.dma[(offset / 12) as usize].control,
+                    _ => return None,
+                }
             }
             0x0400_0060..=0x0400_0080 | 0x0400_0090..=0x0400_009E => self.psg.read(addr),
             0x0400_0082 => self.sound_control,
@@ -342,6 +346,8 @@ impl Hardware {
             0x0400_0204 => self.waitcnt,
             0x0400_0208 => u16::from(self.master),
             0x0400_0300 => self.post_boot,
+            0x0400_0086 | 0x0400_008A | 0x0400_0136 | 0x0400_0142 | 0x0400_015A
+                | 0x0400_0206 | 0x0400_020A | 0x0400_0302 => 0,
             _ => return None,
         })
     }

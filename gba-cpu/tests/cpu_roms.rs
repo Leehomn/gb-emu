@@ -260,7 +260,7 @@ fn mgba_memory_and_bios_scores() {
 #[ignore = "需下载公开测试 ROM 和开源替代 BIOS，见 README"]
 fn mgba_peripheral_and_edge_case_scores() {
     for (index, name, minimum, expected_total) in [
-        (1, "I/O read tests", 104, 130),
+        (1, "I/O read tests", 130, 130),
         (3, "Timer count-up tests", 920, 936),
         (4, "Timer IRQ tests", 90, 90),
         (9, "DMA tests", 1244, 1244),

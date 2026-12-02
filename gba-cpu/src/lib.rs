@@ -277,6 +277,11 @@ impl Bus {
     }
 
     fn io_write(&mut self, addr: u32, value: u16) -> bool {
+        let value = if matches!(addr, 0x0400_0008 | 0x0400_000A) {
+            value & 0xDFFF
+        } else {
+            value
+        };
         // 仿射参考点重置当前取样起点，即使写回同一个值也可能改变画面。
         let affine_reference = matches!(addr, 0x0400_0028..=0x0400_002E | 0x0400_0038..=0x0400_003E);
         if self.stored_video_register(addr).is_some_and(|old| old != value) || affine_reference {
