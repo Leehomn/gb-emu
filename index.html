@@ -331,8 +331,64 @@ code{font-family:var(--font-pixel);letter-spacing:.04em;}
 }
 
 /* ============================================================
-   7. 游玩区：点击启动 + 加载 / 错误 / 就绪三态
+   7. 游玩区：GB/GBC 与 GBA 双栏并列 + 紧凑 ROM 目录
    ============================================================ */
+.play-split{
+  display:grid;grid-template-columns:minmax(0,1.25fr) minmax(0,1fr);
+  gap:24px;align-items:stretch;margin-bottom:28px;
+}
+.play-panel{
+  background:rgba(12,10,26,.84);backdrop-filter:blur(8px);
+  border:1px solid var(--border-strong);
+  clip-path:polygon(0 0,calc(100% - 14px) 0,100% 14px,100% 100%,14px 100%,0 calc(100% - 14px));
+  padding:20px;display:flex;flex-direction:column;min-width:0;
+}
+.play-panel-head{
+  display:flex;align-items:baseline;justify-content:space-between;gap:12px;
+  margin-bottom:16px;flex-wrap:wrap;
+}
+.play-panel-head .tag{
+  font-family:var(--font-pixel);font-size:8.5px;letter-spacing:.16em;
+  color:var(--accent);
+  background:linear-gradient(90deg,rgba(0,240,255,.16),rgba(255,46,166,.16));
+  border:1px solid rgba(0,240,255,.42);padding:6px 8px;
+}
+.play-panel-head h3{margin:0;font-size:20px;}
+.play-panel .panel-sub{margin:0 0 16px;color:var(--muted);font-size:13.5px;line-height:1.7;}
+/* 紧凑 ROM 快捷目录 */
+.rom-dir{display:flex;flex-direction:column;gap:8px;margin-bottom:12px;}
+.rom-entry{
+  display:flex;align-items:center;justify-content:space-between;gap:10px;
+  background:var(--surface);border:1px solid var(--border);
+  padding:10px 12px;cursor:pointer;text-align:left;color:var(--fg);
+  font-size:14px;transition:border-color .15s ease-out,background .15s ease-out;
+}
+.rom-entry:hover{border-color:rgba(0,240,255,.45);background:var(--surface-2);}
+.rom-entry .rom-name{font-weight:600;}
+.rom-entry .rom-desc{font-size:11.5px;color:var(--muted);}
+.rom-entry .rom-go{color:var(--accent);font-size:13px;white-space:nowrap;}
+/* 折叠的「更多」条目 */
+.rom-more-toggle{
+  display:flex;align-items:center;gap:8px;justify-content:center;
+  background:transparent;border:1px dashed var(--border-strong);
+  color:var(--muted);padding:9px 12px;cursor:pointer;font-size:13px;
+}
+.rom-more-toggle:hover{color:var(--accent);border-color:rgba(0,240,255,.5);}
+.rom-more-panel{display:none;margin-top:10px;flex-direction:column;gap:10px;}
+.rom-more-panel.open{display:flex;}
+.rom-more-panel .rom-upload-row{
+  display:flex;gap:10px;align-items:center;flex-wrap:wrap;
+}
+.rom-more-panel .rom-upload-row input{flex:1 1 160px;color:var(--muted);font-size:12px;}
+/* 内嵌小屏幕（比原来 680px 更紧凑） */
+.play-panel .screen-frame{max-width:100%;margin:0;}
+.play-panel .screen-stage{height:400px;}
+/* GBA 面板：跳转卡片 */
+.gba-panel-link{
+  display:block;color:inherit;text-decoration:none;
+}
+.gba-panel-link .tech-card{height:100%;}
+.gba-panel-link .btn{margin-top:16px;}
 .play-legal{
   max-width:560px;margin:18px auto 0;text-align:center;
   font-size:13px;color:var(--muted);
@@ -514,7 +570,7 @@ body::before{z-index:3;opacity:.17;}body::after{z-index:1;opacity:.06;}
 .play-legal{max-width:900px;line-height:1.9;}.matrix-table{overflow-x:auto;border:1px solid var(--border-strong);}.matrix-table table{width:100%;border-collapse:collapse;font-size:14px;}.matrix-table caption{text-align:left;padding:14px 18px;color:#14f195;font:12px ui-monospace,Consolas,monospace;background:rgba(0,255,136,.05);}.matrix-table th,.matrix-table td{padding:16px 18px;text-align:left;border-bottom:1px solid var(--border);vertical-align:top;}.matrix-table thead{color:var(--accent);}.matrix-table tbody th{font-weight:500;}.matrix-table tr:hover{background:rgba(0,240,255,.06);}.matrix-table strong{color:#14f195;font-family:ui-monospace,Consolas,monospace;}.matrix-table small{color:var(--muted);}.bench-note{background:var(--surface);padding:18px;font-size:13px;color:var(--muted);}
 .timeline{background:var(--surface);padding-top:24px;padding-bottom:12px;backdrop-filter:blur(8px);}.next-title{margin-top:44px;color:#14f195;}.terminal{border:1px solid var(--border-strong);padding:24px;}.terminal pre{overflow-x:auto;color:#14f195;}.terminal code{font:13px/2 ui-monospace,Consolas,monospace;letter-spacing:0;}.doc-links{display:flex;flex-wrap:wrap;gap:20px;}.site-footer{background:rgba(12,10,26,.92);}
 @media(max-width:1000px){.sys-status{display:none;}.hero-grid{grid-template-columns:minmax(0,1fr) 280px;gap:20px;}.tech-grid{grid-template-columns:repeat(2,minmax(0,1fr));}}
-@media(max-width:760px){.screen-stage{height:610px;}html{scroll-padding-top:150px;}.nav{gap:8px;}.nav-links{order:3;width:100%;justify-content:center;}.nav-tools{margin-left:auto;}.hero-grid{grid-template-columns:minmax(0,1fr);gap:40px;}.hero{padding:44px 0 60px;}.machine-grid,.tech-grid{grid-template-columns:minmax(0,1fr);}.hero-copy{padding:20px;}.hero-stats{grid-template-columns:repeat(2,minmax(0,1fr));}.matrix-table th,.matrix-table td{padding:10px 8px;}.matrix-table{font-size:13px;}.matrix-table table{width:100%;font-size:12.5px;}.matrix-table td:first-child{white-space:nowrap;}.brand-name{display:inline;}.nav-tools a{font-size:12px;}}
+@media(max-width:760px){.screen-stage{height:610px;}html{scroll-padding-top:150px;}.nav{gap:8px;}.nav-links{order:3;width:100%;justify-content:center;}.nav-tools{margin-left:auto;}.hero-grid{grid-template-columns:minmax(0,1fr);gap:40px;}.hero{padding:44px 0 60px;}.machine-grid,.tech-grid{grid-template-columns:minmax(0,1fr);}.hero-copy{padding:20px;}.hero-stats{grid-template-columns:repeat(2,minmax(0,1fr));}.matrix-table th,.matrix-table td{padding:10px 8px;}.matrix-table{font-size:13px;}.matrix-table table{width:100%;font-size:12.5px;}.matrix-table td:first-child{white-space:nowrap;}.brand-name{display:inline;}.nav-tools a{font-size:12px;}.play-split{grid-template-columns:minmax(0,1fr);}.play-panel .screen-stage{height:340px;}}
 @media(max-width:380px){.container{padding-left:14px;padding-right:14px;}.brand{font-size:10px;gap:6px;}.nav-tools{gap:8px;}.btn-mini{padding:8px;}.hero-copy{padding:14px;}.hero h1{font-size:26px;}.hero-stats dt{font-size:11px;}}
 @media(prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important;}.tech-card:hover{transform:none;}}
 @media print{#matrix-bg{display:none;}}
@@ -609,44 +665,84 @@ body::before{z-index:3;opacity:.17;}body::after{z-index:1;opacity:.06;}
         <p class="section-sub">GB 和 GBC 可在本页启动，GBA 可打开独立播放器。三种机型都能在浏览器里游玩。</p>
       </header>
 
-<div class="machine-grid">
-  <article class="tech-card reveal"><p class="tag">01 / GB</p><h3>Game Boy (DMG)</h3><p>内置 5 款开源作品：Adjustris、2048、扫雷、Tobu Tobu Girl、Gigant Golf。支持自选 .gb ROM、MBC1/2/3/5 与 RTC 存档。</p><a class="text-link" href="#playStage">启动下方播放器 ↓</a></article>
-  <article class="tech-card reveal"><p class="tag">02 / GBC</p><h3>Game Boy Color</h3><p>同一播放器载入带 CGB 标记的卡带，自动切换彩色模式。支持彩色图层、显存/工作内存分区、双倍速及普通/HBlank 显存 DMA。</p><a class="text-link" href="#playStage">载入自己的彩色卡带 ↓</a></article>
-  <article class="tech-card reveal"><p class="tag">03 / GBA</p><h3>Game Boy Advance</h3><p>独立 Rust/Wasm 核心：ARM/Thumb、Mode 0–5、定时器、中断、DMA、32,768 Hz 立体声、SRAM/Flash/EEPROM，支持 .sav 导入导出与可选 16 KiB BIOS。</p><a class="text-link" href="./gba-cpu/web/">打开 GBA 播放器 ↗</a></article>
-</div>
-      <div class="screen-frame reveal" data-od-id="play-frame">
-        <div class="screen-stage" id="playStage">
-          <div class="play-cover" id="playCover">
-            <svg width="46" height="46" viewBox="0 0 16 16" aria-hidden="true" shape-rendering="crispEdges">
-              <rect x="3" y="1" width="10" height="9" fill="#9bbc0f"/>
-              <rect x="3" y="4" width="10" height="4" fill="#306230"/>
-              <rect x="2" y="10" width="12" height="3" fill="#dfe8d8"/>
-              <rect x="4" y="13" width="8" height="2" fill="#8fa08c"/>
-            </svg>
-            <p class="cover-title">CARTRIDGE READY</p>
-            <p>点击下方按钮，在页面内启动模拟器</p>
-            <button class="btn btn-primary" id="btnStart" type="button">
-              <svg width="13" height="13" viewBox="0 0 12 12" aria-hidden="true" shape-rendering="crispEdges"><path d="M2 1 L10 6 L2 11 Z" fill="currentColor"/></svg>
-              启动模拟器
-            </button>
-          </div>
+<div class="play-split">
+  <!-- 左：GB / GBC 面板（内嵌小屏幕 + 紧凑 ROM 目录） -->
+  <div class="play-panel reveal">
+    <div class="play-panel-head">
+      <h3>Game Boy / Color</h3>
+      <span class="tag">GB · GBC</span>
+    </div>
+    <p class="panel-sub">内置 5 款开源作品，点击即玩；或加载你自己的 .gb / .gbc 卡带。支持 MBC1/2/3/5 与 RTC 存档。</p>
 
-          <div class="play-loading" id="playLoading" hidden>
-            <p class="load-title">NOW LOADING</p>
-            <div class="load-blocks" aria-hidden="true"><i></i><i></i><i></i><i></i></div>
-            <p class="load-slow" id="loadSlow" hidden>加载时间有点长——请确认 emulator/index.html 已经放好。</p>
-          </div>
+    <div class="rom-dir" id="romDir">
+      <button class="rom-entry" type="button" data-game="adjustris"><span class="rom-name">Adjustris</span><span class="rom-desc">俄罗斯方块类</span><span class="rom-go">▶</span></button>
+      <button class="rom-entry" type="button" data-game="2048"><span class="rom-name">2048</span><span class="rom-desc">数字合并</span><span class="rom-go">▶</span></button>
+      <button class="rom-entry" type="button" data-game="minesweep"><span class="rom-name">扫雷</span><span class="rom-desc">经典扫雷</span><span class="rom-go">▶</span></button>
+      <button class="rom-entry" type="button" data-game="tobu"><span class="rom-name">Tobu Tobu Girl</span><span class="rom-desc">平台跳跃</span><span class="rom-go">▶</span></button>
+      <button class="rom-entry" type="button" data-game="gigant_golf"><span class="rom-name">Gigant Golf</span><span class="rom-desc">高尔夫</span><span class="rom-go">▶</span></button>
+    </div>
 
-          <div class="play-error" id="playError" role="alert" hidden>
-            <p class="err-title">CARTRIDGE NOT FOUND</p>
-            <p>没有找到模拟器文件。请把单文件模拟器 HTML 放到
-              <code>emulator/index.html</code>，然后点击重试。</p>
-            <button class="btn btn-ghost" id="btnRetry" type="button">重试</button>
-          </div>
-
-          <noscript><p class="noscript-note">游玩区需要启用 JavaScript；其余内容不受影响。</p></noscript>
-        </div>
+    <button class="rom-more-toggle" id="romMoreToggle" type="button" aria-expanded="false" aria-controls="romMorePanel">＋ 更多 / 载入 ROM</button>
+    <div class="rom-more-panel" id="romMorePanel">
+      <div class="rom-upload-row">
+        <label for="fileInput" class="btn btn-ghost btn-mini" style="cursor:pointer;">📁 选择 .gb / .gbc 文件</label>
+        <input type="file" id="fileInput" accept=".gb,.gbc">
       </div>
+      <p class="panel-sub" style="margin:0;">加载你自己的卡带后，进度会按卡带标题隔离保存在当前浏览器。</p>
+    </div>
+
+    <div class="screen-frame" data-od-id="play-frame">
+      <div class="screen-stage" id="playStage">
+        <div class="play-cover" id="playCover">
+          <svg width="46" height="46" viewBox="0 0 16 16" aria-hidden="true" shape-rendering="crispEdges">
+            <rect x="3" y="1" width="10" height="9" fill="#9bbc0f"/>
+            <rect x="3" y="4" width="10" height="4" fill="#306230"/>
+            <rect x="2" y="10" width="12" height="3" fill="#dfe8d8"/>
+            <rect x="4" y="13" width="8" height="2" fill="#8fa08c"/>
+          </svg>
+          <p class="cover-title">CARTRIDGE READY</p>
+          <p>点击上方任一游戏开始</p>
+          <button class="btn btn-primary" id="btnStart" type="button">
+            <svg width="13" height="13" viewBox="0 0 12 12" aria-hidden="true" shape-rendering="crispEdges"><path d="M2 1 L10 6 L2 11 Z" fill="currentColor"/></svg>
+            启动模拟器
+          </button>
+        </div>
+
+        <div class="play-loading" id="playLoading" hidden>
+          <p class="load-title">NOW LOADING</p>
+          <div class="load-blocks" aria-hidden="true"><i></i><i></i><i></i><i></i></div>
+          <p class="load-slow" id="loadSlow" hidden>加载时间有点长——请确认 emulator/index.html 已经放好。</p>
+        </div>
+
+        <div class="play-error" id="playError" role="alert" hidden>
+          <p class="err-title">CARTRIDGE NOT FOUND</p>
+          <p>没有找到模拟器文件。请把单文件模拟器 HTML 放到
+            <code>emulator/index.html</code>，然后点击重试。</p>
+          <button class="btn btn-ghost" id="btnRetry" type="button">重试</button>
+        </div>
+
+        <noscript><p class="noscript-note">游玩区需要启用 JavaScript；其余内容不受影响。</p></noscript>
+      </div>
+    </div>
+  </div>
+
+  <!-- 右：GBA 面板（跳转独立播放器） -->
+  <div class="play-panel reveal">
+    <div class="play-panel-head">
+      <h3>Game Boy Advance</h3>
+      <span class="tag">GBA</span>
+    </div>
+    <p class="panel-sub">独立 Rust/Wasm 核心：ARM/Thumb、Mode 0–5、定时器、中断、DMA、32,768 Hz 立体声、SRAM/Flash/EEPROM，支持 .sav 导入导出与可选 16 KiB BIOS。</p>
+    <a class="gba-panel-link" href="./gba-cpu/web/">
+      <article class="tech-card" style="height:100%;">
+        <p class="tag">03 / GBA</p>
+        <h3>打开 GBA 播放器</h3>
+        <p>在独立页面运行 GBA 卡带，支持键盘、触屏、音频与存档。点击跳转。</p>
+        <span class="btn btn-primary">打开 GBA 播放器 ↗</span>
+      </article>
+    </a>
+  </div>
+</div>
 
       <p class="play-note">GB / GBC 键盘：方向键移动 · X=A · Z=B · Enter=Start（与模拟器页内说明一致）；手机端会自动显示十字键与 A/B/S 按钮，也可点「全屏」游玩。</p>
 
@@ -797,6 +893,14 @@ cargo test --locked --manifest-path gba-cpu/Cargo.toml</code></pre><div class="d
       clearSlow();
       show(loading, false);
       show(cover, false);
+      /* iframe 就绪后，若用户已点选某个内置游戏或载入 ROM，转发启动请求 */
+      if (pendingRom && frame.contentWindow) {
+        frame.contentWindow.postMessage({ type: 'start-rom', rom: pendingRom }, '*', [pendingRom.buffer]);
+        pendingRom = null;
+      } else if (pendingGame && frame.contentWindow) {
+        frame.contentWindow.postMessage({ type: 'start-game', game: pendingGame }, '*');
+        pendingGame = null;
+      }
       try { frame.focus(); } catch (e) { /* 跨域焦点失败可忽略 */ }
     });
     frame.addEventListener('error', fail);
@@ -818,8 +922,59 @@ cargo test --locked --manifest-path gba-cpu/Cargo.toml</code></pre><div class="d
     }
   }
 
+  /* 内置 ROM 快捷入口：点击 → 挂载 iframe 并把游戏名暂存，iframe 就绪后 postMessage 启动 */
+  var pendingGame = null;
+  var pendingRom = null;
+  function launchGame(game) {
+    pendingGame = game;
+    pendingRom = null;
+    if (!frame) {
+      start();
+    } else {
+      /* 已挂载：直接转发 */
+      if (frame.contentWindow) {
+        frame.contentWindow.postMessage({ type: 'start-game', game: game }, '*');
+      }
+    }
+  }
+  var romEntries = $$('.rom-entry[data-game]');
+  romEntries.forEach(function (btn) {
+    btn.addEventListener('click', function () { launchGame(btn.getAttribute('data-game')); });
+  });
+
   if (btnStart) { btnStart.addEventListener('click', start); }
   if (btnRetry) { btnRetry.addEventListener('click', start); }
+
+  /* ---------- 「更多 / 载入 ROM」折叠 ---------- */
+  var moreToggle = $('#romMoreToggle');
+  var morePanel = $('#romMorePanel');
+  if (moreToggle && morePanel) {
+    moreToggle.addEventListener('click', function () {
+      var open = morePanel.classList.toggle('open');
+      moreToggle.setAttribute('aria-expanded', String(open));
+      moreToggle.textContent = open ? '－ 收起' : '＋ 更多 / 载入 ROM';
+    });
+  }
+
+  /* ---------- 载入 ROM：选文件后挂载 iframe 并转发字节 ---------- */
+  var fileInput = $('#fileInput');
+  if (fileInput) {
+    fileInput.addEventListener('change', function () {
+      var f = fileInput.files[0];
+      if (!f) { return; }
+      var reader = new FileReader();
+      reader.onload = function () {
+        pendingGame = null;
+        pendingRom = new Uint8Array(reader.result);
+        if (!frame) { start(); }
+        else if (frame.contentWindow) {
+          frame.contentWindow.postMessage({ type: 'start-rom', rom: pendingRom }, '*', [pendingRom.buffer]);
+          pendingRom = null;
+        }
+      };
+      reader.readAsArrayBuffer(f);
+    });
+  }
 })();
 </script>
 <script>

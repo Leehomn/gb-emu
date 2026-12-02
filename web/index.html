@@ -492,6 +492,20 @@ for(const btn of document.querySelectorAll("[data-key]")){
   btn.addEventListener("pointercancel",off);
 }
 
+/* 宿主页（作品站首页）通过 postMessage 请求启动游戏 / 载入 ROM */
+window.addEventListener("message", async (e)=>{
+  const msg = e.data;
+  if(!msg || typeof msg !== "object") return;
+  if(msg.type === "start-game" && msg.game){
+    await wasmReady;
+    const rom = b64toRom(ROMS_B64[msg.game]);
+    if(rom) startGame(rom);
+  } else if(msg.type === "start-rom" && msg.rom){
+    await wasmReady;
+    startGame(new Uint8Array(msg.rom));
+  }
+});
+
 </script>
 </body>
 </html>
