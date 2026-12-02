@@ -340,7 +340,7 @@ impl Hardware {
             0x0400_0060..=0x0400_0080 | 0x0400_0090..=0x0400_009E => self.psg.read(addr),
             0x0400_0082 => self.sound_control,
             0x0400_0084 => (u16::from(self.sound_on) << 7) | self.psg.status(),
-            0x0400_0088 => self.sound_bias.unwrap_or(0x0200),
+            0x0400_0088 => self.bias_control(),
             0x0400_0132 => self.key_control,
             0x0400_0200 => self.enable,
             0x0400_0202 => self.flags,
@@ -471,11 +471,26 @@ impl Hardware {
         }
     }
 
+    fn bias_control(&self) -> u16 {
+        self.sound_bias.unwrap_or(0x0200)
+    }
+
+    fn output_sample(&self) -> [i16; 2] {
+        let control = self.bias_control();
+        let bias = (control & 0x03fe) as i16;
+        let shift = 1 + (control >> 14);
+        self.level().map(|level| {
+            let dac = (level + bias).clamp(0, 1023);
+            let pwm = dac >> shift;
+            ((pwm << shift) - 512) * 64
+        })
+    }
+
     fn level(&self) -> [i16; 2] {
         if !self.sound_on { return [0; 2]; }
         let mut stereo = self.psg.mix(self.sound_control);
         for i in 0..2 {
-            let value = i16::from(self.pcm[i]) / if self.sound_control & (4 << i) != 0 {1} else {2};
+            let value = i16::from(self.pcm[i]) * if self.sound_control & (4 << i) != 0 { 4 } else { 2 };
             if self.sound_control & (0x0200 << (4 * i)) != 0 { stereo[0] += value; }
             if self.sound_control & (0x0100 << (4 * i)) != 0 { stereo[1] += value; }
         }
@@ -532,11 +547,12 @@ impl Hardware {
             self.trigger_sound_dma(sound_requests);
         }
         if self.sound_on { self.psg.tick(); }
+        // The player consumes 32768 Hz. Higher PWM modes currently model depth only.
         self.sample_phase += 1;
         if self.sample_phase == 512 {
             self.sample_phase = 0;
             if self.samples.len() < 32768 {
-                self.samples.push(self.level().map(|v| v.saturating_mul(128)));
+                self.samples.push(self.output_sample());
             }
         }
         self.dot += 1;
@@ -692,6 +708,7 @@ impl Bus {
         Ok(())
     }
 
+    /// Signed mixer output in 10-bit DAC counts, before bias and clipping.
     pub fn sound_level(&self) -> [i16; 2] { self.hw.level() }
 
     /// 以 32,768 Hz 输出累积的左右声道采样。

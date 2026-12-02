@@ -188,10 +188,11 @@ impl Psg {
             if routing & (0x1000 << i) != 0 { stereo[0] += level; }
             if routing & (0x0100 << i) != 0 { stereo[1] += level; }
         }
+        // At full gain each signed 4-bit waveform step spans 8 DAC counts.
         let gain = [1, 2, 4, 4][usize::from(scale & 3)];
         [
-            stereo[0] * (1 + ((routing >> 4) & 7) as i16) * gain / 32,
-            stereo[1] * (1 + (routing & 7) as i16) * gain / 32,
+            stereo[0] * (1 + ((routing >> 4) & 7) as i16) * gain >> 2,
+            stereo[1] * (1 + (routing & 7) as i16) * gain >> 2,
         ]
     }
 

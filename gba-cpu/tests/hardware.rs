@@ -308,18 +308,18 @@ fn sound_dma_refills_the_selected_fifo_and_repeats_from_the_next_word() {
     assert_eq!(bus.sound_level(), [0, 0]);
     bus.write_word(0x0400_0104, 0x0080_FFC0).unwrap();
     bus.advance(1 + 15 * 64).unwrap();
-    assert_eq!(bus.sound_level(), [7, 7]);
+    assert_eq!(bus.sound_level(), [28, 28]);
     assert_eq!(bus.read_half(0x0400_0202).unwrap() & 0x200, 0);
     bus.advance(64 + 12).unwrap();
     assert_ne!(bus.read_half(0x0400_0202).unwrap() & 0x200, 0);
     assert_ne!(bus.read_half(DMA1 + 10).unwrap() & 0x8000, 0);
     bus.write_half(0x0400_0202, 0x200).unwrap();
     bus.advance(16 * 64).unwrap();
-    assert_eq!(bus.sound_level(), [7, 7]);
+    assert_eq!(bus.sound_level(), [28, 28]);
     assert_ne!(bus.read_half(0x0400_0202).unwrap() & 0x200, 0);
     for byte in 40..=71 {
         bus.advance(64).unwrap();
-        assert_eq!(bus.sound_level(), [byte, byte]);
+        assert_eq!(bus.sound_level(), [byte * 4, byte * 4]);
     }
 }
 
@@ -333,7 +333,7 @@ fn timer_consumes_signed_sound_fifo_samples_in_byte_order() {
     bus.advance(1).unwrap();
     for value in [16, -128, 127, 0] {
         bus.advance(1024).unwrap();
-        assert_eq!(bus.sound_level(), [value, value]);
+        assert_eq!(bus.sound_level(), [value * 4, value * 4]);
     }
     assert!(!bus.take_audio_samples().is_empty());
 }
