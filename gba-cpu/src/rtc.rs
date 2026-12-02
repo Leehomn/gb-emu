@@ -4,15 +4,21 @@ pub(crate) const DATA: u32 = 0x0800_00c4;
 const DIR: u32 = DATA + 2;
 const CONTROL: u32 = DATA + 4;
 
+const MODE_24H: u8 = 0x40;
+const POWER_FLAG: u8 = 0x80;
+
 enum Transfer {
     Idle,
     Command(u8),
+    WriteStatus(u8),
+    ReadStatus(u8),
     Receive([u8; 7]),
     Send([u8; 7], usize),
 }
 
 pub(crate) struct Rtc {
     date: [u8; 7],
+    status: u8,
     wall: u64,
     latch: u8,
     direction: u8,
@@ -24,6 +30,21 @@ pub(crate) struct Rtc {
 
 fn bcd(value: u8) -> u8 { (value / 10) << 4 | value % 10 }
 fn decimal(value: u8) -> u8 { (value >> 4) * 10 + (value & 15) }
+
+fn wire_hour(hour: u8, status: u8) -> u8 {
+    if status & MODE_24H != 0 { return hour; }
+    let hour = decimal(hour);
+    let pm = if hour >= 12 { 0x80 } else { 0 };
+    bcd((hour + 11) % 12 + 1) | pm
+}
+
+fn stored_hour(byte: u8, status: u8) -> Option<u8> {
+    let digits = byte & 0x7f;
+    if status & MODE_24H != 0 { return Some(digits); }
+    if digits & 15 > 9 || !(0x01..=0x12).contains(&digits) { return None; }
+    let offset = if byte & 0x80 != 0 { 12 } else { 0 };
+    Some(bcd(decimal(digits) % 12 + offset))
+}
 
 fn month_days(year: u8, month: u8) -> u8 {
     match month {
@@ -42,7 +63,7 @@ fn valid(date: [u8; 7]) -> bool {
 
 impl Rtc {
     pub(crate) fn new(now: u64) -> Self {
-        let mut rtc = Self { date: [0x70, 1, 1, 4, 0, 0, 0], wall: 0, latch: 0,
+        let mut rtc = Self { date: [0x70, 1, 1, 4, 0, 0, 0], status: MODE_24H, wall: 0, latch: 0,
             direction: 0, readable: false, sio: 0, transfer: Transfer::Idle, bit: 0 };
         rtc.tick_to(now);
         rtc
@@ -111,18 +132,48 @@ impl Rtc {
                     if self.bit == 8 {
                         self.bit = 0;
                         self.transfer = match *command {
+                            0x60 => Transfer::Idle,
+                            0x62 => Transfer::WriteStatus(0),
+                            0x63 => Transfer::ReadStatus(self.status),
                             0x64 => Transfer::Receive([0; 7]),
-                            0x65 => Transfer::Send(self.date, 56),
-                            0x63 => Transfer::Send([0x40, 0, 0, 0, 0, 0, 0], 8),
+                            0x65 | 0x67 => {
+                                let mut snapshot = self.date;
+                                snapshot[4] = wire_hour(snapshot[4], self.status);
+                                if *command == 0x67 {
+                                    snapshot.copy_within(4..7, 0);
+                                    Transfer::Send(snapshot, 24)
+                                } else {
+                                    Transfer::Send(snapshot, 56)
+                                }
+                            }
                             _ => Transfer::Idle,
                         };
+                    }
+                }
+                Transfer::WriteStatus(byte) if pins & 1 != 0 && self.direction & 2 != 0 => {
+                    *byte |= input << self.bit;
+                    self.bit += 1;
+                    if self.bit == 8 {
+                        self.status = *byte & (MODE_24H | POWER_FLAG);
+                        self.transfer = Transfer::Idle;
+                    }
+                }
+                Transfer::ReadStatus(byte) if pins & 1 == 0 && self.direction & 2 == 0 => {
+                    self.sio = ((*byte >> self.bit) & 1) << 1;
+                    self.bit += 1;
+                    if self.bit == 8 {
+                        self.status &= !POWER_FLAG;
+                        self.transfer = Transfer::Idle;
                     }
                 }
                 Transfer::Receive(bytes) if pins & 1 != 0 && self.direction & 2 != 0 => {
                     bytes[self.bit / 8] |= input << (self.bit % 8);
                     self.bit += 1;
                     if self.bit == 56 {
-                        if valid(*bytes) { self.date = *bytes; }
+                        if let Some(hour) = stored_hour(bytes[4], self.status) {
+                            bytes[4] = hour;
+                            if valid(*bytes) { self.date = *bytes; }
+                        }
                         self.transfer = Transfer::Idle;
                     }
                 }

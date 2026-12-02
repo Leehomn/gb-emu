@@ -123,3 +123,77 @@ fn sidecar_round_trip_preserves_raw_save_and_offline_time() {
     assert_eq!(get(&mut reopened), [0x24, 3, 1, 5, 0, 0, 1]);
     assert_eq!(reopened.save_data(), bus.save_data());
 }
+
+fn write_status(bus: &mut Bus, status: u8) {
+    command(bus, 0x62);
+    for shift in 0..8 { send(bus, status >> shift); }
+}
+
+fn read_register<const N: usize>(bus: &mut Bus, opcode: u8) -> [u8; N] {
+    command(bus, opcode);
+    bus.write_half(DIR, 5).unwrap();
+    std::array::from_fn(|_| receive(bus))
+}
+
+#[test]
+fn time_only_latches_default_24h_time() {
+    let mut bus = enabled();
+    set(&mut bus, &DATE);
+    assert_eq!(read_register(&mut bus, 0x67), [0x23, 0x59, 0x59]);
+    command(&mut bus, 0x67);
+    bus.write_half(DIR, 5).unwrap();
+    bus.tick_to(101);
+    assert_eq!(std::array::from_fn(|_| receive(&mut bus)), [0x23, 0x59, 0x59]);
+}
+
+#[test]
+fn status_clears_power_flag_after_full_read() {
+    let mut bus = enabled();
+    write_status(&mut bus, 0xbf);
+    command(&mut bus, 0x63);
+    bus.write_half(DIR, 5).unwrap();
+    bus.write_half(DATA, 4).unwrap();
+    assert_eq!(read_register(&mut bus, 0x63), [0x80]);
+    assert_eq!(read_register(&mut bus, 0x63), [0]);
+}
+
+#[test]
+fn hours_round_trip_across_modes() {
+    let mut bus = enabled();
+    let mut date = DATE;
+    for (wire, internal) in [(0x12, 0), (0x01, 1), (0x92, 0x12), (0x86, 0x18), (0x91, 0x23)] {
+        write_status(&mut bus, 0);
+        date[4] = wire;
+        set(&mut bus, &date);
+        assert_eq!(get(&mut bus), date);
+        assert_eq!(read_register(&mut bus, 0x67), [wire, 0x59, 0x59]);
+        write_status(&mut bus, 0x40);
+        assert_eq!(get(&mut bus)[4], internal);
+    }
+    date[4] = 0xa3;
+    set(&mut bus, &date);
+    assert_eq!(get(&mut bus), DATE);
+}
+
+#[test]
+fn invalid_12h_writes_preserve_date() {
+    let mut bus = enabled();
+    set(&mut bus, &DATE);
+    write_status(&mut bus, 0);
+    for hour in [0x00, 0x13, 0x8a] {
+        set(&mut bus, &[0x25, 1, 1, 0, hour, 0, 0]);
+        write_status(&mut bus, 0x40);
+        assert_eq!(get(&mut bus), DATE);
+        write_status(&mut bus, 0);
+    }
+}
+
+#[test]
+fn reset_after_partial_command_preserves_time() {
+    let mut bus = enabled();
+    set(&mut bus, &DATE);
+    bus.write_half(DATA, 5).unwrap();
+    for bit in [0, 1, 1] { send(&mut bus, bit); }
+    command(&mut bus, 0x60);
+    assert_eq!(get(&mut bus), DATE);
+}
