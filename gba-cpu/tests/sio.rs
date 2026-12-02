@@ -14,7 +14,8 @@ fn control_masks_and_idle_loopback() {
     bus.write_byte(CNT, 4).unwrap();
     assert_eq!(bus.read_half(CNT), Ok(0x5F00));
     bus.write_half(0x0400_0134, 0xFFFF).unwrap();
-    assert_eq!(bus.read_half(0x0400_0134), Ok(0));
+    // Bits 4–8 and 14–15 retain writes; pins and bits 9–13 read zero.
+    assert_eq!(bus.read_half(0x0400_0134), Ok(0xC1F0));
 }
 
 #[test]

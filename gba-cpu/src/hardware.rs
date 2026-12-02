@@ -231,6 +231,7 @@ pub(crate) struct Hardware {
     sio_data: u32,
     sio_byte: u8,
     sio_control: u16,
+    rcnt: u16,
     sio_bits_left: u8,
     sio_divider: u8,
     sound_on: bool,
@@ -361,7 +362,9 @@ impl Hardware {
                 self.sio_control | (si << 2)
             }
             0x0400_012A => u16::from(self.sio_byte),
-            0x0400_0134 => 0,
+            // Pin levels (bits 0–3) read zero until the link layer supplies them.
+            // Bit 15 selects GP/JOY outside SIO; only its stored value is modeled.
+            0x0400_0134 => self.rcnt & 0xC1F0,
             0x0400_0132 => self.key_control,
             0x0400_0200 => self.enable,
             0x0400_0202 => self.flags,
@@ -455,7 +458,8 @@ impl Hardware {
             0x0400_0122 => self.sio_data = (self.sio_data & 0xFFFF) | (u32::from(value) << 16),
             0x0400_0128 => self.write_sio_control(value),
             0x0400_012A => self.sio_byte = value as u8,
-            0x0400_0134 => {},
+            // Ignore writes to the pin levels (bits 0–3) and read-only bits 9–13.
+            0x0400_0134 => self.rcnt = value & 0xC1F0,
             0x0400_0132 => self.key_control = value & 0xC3FF,
             0x0400_0200 => self.enable = value & 0x3FFF,
             0x0400_0202 => self.flags &= !value,
