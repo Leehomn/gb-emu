@@ -164,7 +164,7 @@ Rust 里 `Box`/`Vec` 分配会随时 grow 线性内存，导致 JS 侧旧的 `Ui
 ## 六、GB 版阶段回顾
 
 - **核心**：Rust 写的 DMG 模拟器，`src/lib.rs`（CPU/总线/中断/定时器/MBC 换页）+ `src/ppu.rs`（显像）+ `src/apu.rs`（音频）+ `src/wasm.rs`（C ABI 导出层）。
-- **MBC**：MBC1/MBC3/MBC5 三型换页 + SRAM 存档 + RTC 寄存器，宝可梦 Gen1（红/绿/蓝/黄）卡带类型全覆盖。
+- **MBC**：MBC1/MBC2/MBC3/MBC5 四型换页 + SRAM 存档 + RTC 寄存器，宝可梦 Gen1（红/绿/蓝/黄）卡带类型全覆盖。
 - **网页版**：核心编译成 `gb_emu.wasm`，可玩 5 款开源游戏（Adjustris / 2048 / 扫雷 / Tobu Tobu Girl / Gigant Golf），带触屏按键 + 存档 + 声音 + 手机横屏适配 + 赛博朋克皮肤。
 - **验证**：Blargg 75/75 + Mooneye MBC1 13/13 + MBC5 8/8 + cargo test 58 项全绿 + Mealybug Tearoom 24/24。
 - **线上**：<https://leehomn.github.io/gb-emu/>
@@ -178,8 +178,8 @@ PPU 时序的结果与接下来的三个方向如下。
 - **精灵表 DMA**：DMG 在启动等待后每个机器周期搬 1 字节，共 160 字节。搬运时限制 CPU 访存和 PPU 的精灵扫描。Mooneye OAM DMA 六项全过，覆盖寄存器读取、源地址、启动、重启和结束时序。绘制途中精灵取数与 DMA 同拍冲突的细节仍待验证。
 
 - **PPU 时序（DMG）**：Mealybug Tearoom 24/24。背景取数进入推送阶段时，精灵预取的第一拍与它重叠。修正这一步后，背景图块选择和精灵调色板回到原本的寄存器读写路径。
-- **收尾（小，建议先做）**：MBC3 目前**没有权威考卷**（Mooneye 官方只有 MBC1/MBC2/MBC5），代码是复刻 MBC5 逻辑写的，只有真机 ROM 实测才能盖章。这是当前唯一"说满了但没完全闭环"的地方。
-- **GBC 彩色**：接入彩色图块、精灵、内存分区、双倍速切换和显存 DMA。cgb-acid2 图像逐像素吻合，商业卡带兼容性待实测。
+- **收尾（已完成）**：MBC3 没有 Mooneye 权威考卷（官方只有 MBC1/MBC2/MBC5），MBC2 也没有；用 59 盒中文商业卡带实测补上了证据——MBC1 35 盒、MBC2 2 盒、MBC3 5 盒、MBC5 16 盒、无 MBC 1 盒全部启动并出画面（MBC2 支持是这次验收发现缺失后补的）。逐盒数据和复现命令见 [README 测试表](./README.md#第三方测试与回归) 与 `tools/batch_probe.py`。
+- **GBC 彩色**：接入彩色图块、精灵、内存分区、双倍速切换和显存 DMA。cgb-acid2 图像逐像素吻合；《皮卡丘》中文版（.gbc）实测彩色渲染正确。
 - **GBA 整机**。从 ARM/Thumb 指令扩展到画面、定时器、中断、DMA、音频和存档，单独编译成 Wasm。卡带时序测试让我看见同一条指令为什么会因总线等待而多用几拍。公开套件在开源替代 BIOS 下达到时序 **1834/2020**、内存 **1506/1552**，整机 **115 项回归通过**。 [测试复现步骤](./gba-cpu/README.md) · [在线播放器](https://leehomn.github.io/gb-emu/gba-cpu/web/)
 
 ---
