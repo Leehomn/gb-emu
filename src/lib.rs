@@ -247,11 +247,12 @@ impl Bus {
             _ => self.mem[addr as usize],
         }
     }
+    fn is_mbc2(&self) -> bool { matches!(self.mbc_type, 0x05 | 0x06) }
     fn is_mbc3(&self) -> bool { matches!(self.mbc_type, 0x0F | 0x10 | 0x11 | 0x12 | 0x13) }
     fn is_mbc5(&self) -> bool { matches!(self.mbc_type, 0x19 | 0x1A | 0x1B | 0x1C | 0x1D | 0x1E) }
     // 换页核心：算「低 bank」和「高 bank」两个窗口各落在 ROM 的哪个偏移
     fn rom_offsets(&self) -> (usize, usize) {
-        if self.is_mbc3() || self.is_mbc5() {
+        if self.is_mbc2() || self.is_mbc3() || self.is_mbc5() {
             // MBC3/MBC5：低窗口(0x0000-0x3FFF)永远 bank0，高窗口(0x4000-0x7FFF)由 rom_bank 决定
             (0, (self.rom_bank as usize) * 0x4000)
         } else {
@@ -271,6 +272,7 @@ impl Bus {
         self.cart[off & (self.cart.len() - 1)]
     }
     fn ram_addr(&self, addr: u16) -> usize {
+        if self.is_mbc2() { return usize::from(addr - 0xA000); }
         let off = if self.is_mbc3() || self.is_mbc5() {
             (self.ram_bank as usize) * 0x2000                          // MBC3/MBC5：RAM bank 直接作偏移
         } else if self.mode {
@@ -284,6 +286,9 @@ impl Bus {
             return self.rtc_latched[(self.ram_bank - 0x08) as usize];   // 读的是锁存快照，不是实时计数器
         }
         if self.ram.is_empty() { return 0xFF; }
+        if self.is_mbc2() {
+            return self.ram.get(self.ram_addr(addr)).copied().unwrap_or(0xFF) | 0xF0;
+        }
         self.ram[self.ram_addr(addr)]
     }
     fn write_ram(&mut self, addr: u16, val: u8) {
@@ -301,7 +306,11 @@ impl Bus {
         }
         if !self.ram.is_empty() {
             let idx = self.ram_addr(addr);
-            self.ram[idx] = val;
+            if self.is_mbc2() {
+                if let Some(cell) = self.ram.get_mut(idx) { *cell = val & 0x0F; }
+            } else {
+                self.ram[idx] = val;
+            }
         }
     }
     // CPU 写：写入 M-cycle 的第 1 个 dot 就生效（真机上寄存器在整个写周期都能看到新值），
@@ -322,6 +331,15 @@ impl Bus {
         let is_mbc3 = self.is_mbc3();
         let is_mbc5 = self.is_mbc5();
         match addr {
+            0x0000..=0x3FFF if self.is_mbc2() => {
+                if addr & 0x0100 == 0 {
+                    self.ramg = val & 0x0F == 0x0A;
+                } else {
+                    let banks = (self.cart.len() / 0x4000).clamp(1, 16);
+                    self.rom_bank = ((val & (banks - 1) as u8).max(1)) as u16;
+                }
+                return;
+            }
             0x0000..=0x1FFF => {
                 if is_mbc1 || is_mbc3 || is_mbc5 { self.ramg = val & 0x0F == 0x0A; }   // RAM/RTC 使能：低4位=0xA 开锁
                 return;
@@ -620,7 +638,7 @@ impl Bus {
         self.video_dots = 0;
         self.cart = rom.to_vec();
         self.mbc_type = rom.get(0x147).copied().unwrap_or(0);
-        self.ram = vec![0; ram_size_for(rom)];
+        self.ram = vec![0; if self.is_mbc2() { 512 } else { ram_size_for(rom) }];
         self.ramg = false;
         self.bank1 = 1;
         self.bank2 = 0;
@@ -1472,6 +1490,69 @@ mod tests {
             for byte in chunk.iter_mut() { *byte = fill; }
         }
         cart
+    }
+
+    fn mbc2_bus(kind: u8, banks: usize) -> Bus {
+        let mut cart = vec![0; banks * 0x4000];
+        for (bank, chunk) in cart.chunks_mut(0x4000).enumerate() { chunk.fill(bank as u8); }
+        cart[0x147] = kind;
+        let mut bus = Bus::new();
+        bus.load_rom(&cart);
+        bus
+    }
+
+    #[test] fn mbc2_rom_bank_switch() {
+        let mut bus = mbc2_bus(0x06, 16);
+        for (value, expected) in [(0x00, 1), (0x0F, 15), (0x10, 1)] {
+            bus.write(0x2100, value);
+            assert_eq!(bus.read(0x4000), expected);
+            assert_eq!(bus.read(0), 0);
+        }
+        for (banks, value, expected) in [(4, 4, 1), (4, 7, 3), (32, 31, 15)] {
+            let mut bus = mbc2_bus(0x05, banks);
+            bus.write(0x2100, value);
+            assert_eq!(bus.read(0x4000), expected);
+        }
+    }
+
+    #[test] fn mbc2_ram_enable_and_address_decode() {
+        let mut bus = mbc2_bus(0x05, 16);
+        bus.write(0x0100, 0x0A);
+        assert_eq!(bus.read(0x4000), 10);
+        assert_eq!(bus.read(0xA000), 0xFF);
+        bus.write(0, 0x0A);
+        bus.write(0xA000, 3);
+        bus.write(0, 0);
+        bus.write(0xA000, 4);
+        assert_eq!(bus.read(0xA000), 0xFF);
+        bus.write(0x2000, 0xFA);
+        assert_eq!(bus.read(0xA000), 0xF3);
+        assert_eq!(bus.read(0x4000), 10);
+    }
+
+    #[test] fn mbc2_nibble_ram_bounds() {
+        let mut bus = mbc2_bus(0x06, 2);
+        assert_eq!(bus.ram.len(), 512);
+        bus.write(0, 0x0A);
+        bus.write(0xA000, 0x5C);
+        bus.write(0xA1FF, 2);
+        bus.write(0xA200, 7);
+        assert_eq!(bus.ram[0], 0x0C);
+        assert_eq!(bus.read(0xA000), 0xFC);
+        assert_eq!(bus.read(0xA1FF), 0xF2);
+        assert_eq!(bus.read(0xA200), 0xFF);
+    }
+
+    #[test] fn mbc2_ignores_upper_control_range() {
+        let mut bus = mbc2_bus(0x06, 16);
+        bus.write(0, 0x0A);
+        bus.write(0x2100, 7);
+        bus.write(0xA000, 5);
+        for addr in [0x4000, 0x5FFF, 0x6000, 0x7FFF] { bus.write(addr, 1); }
+        assert_eq!(bus.read(0), 0);
+        assert_eq!(bus.read(0x4000), 7);
+        assert_eq!(bus.read(0xA000), 0xF5);
+        assert_eq!((bus.ram_bank, bus.bank2, bus.mode), (0, 0, false));
     }
 
     #[test] fn mbc1_bank_switch() {
