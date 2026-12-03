@@ -1,0 +1,5 @@
+# UTF-8，每行 帧号:按键:PRESS|RELEASE。帧从 0 开始，每次 LY 回绕加 1。
+# 同帧按文件顺序执行；按键保持状态，直到显式松开。
+# 支持 A B SELECT START RIGHT LEFT UP DOWN。这里复现 --press-start。
+30:START:PRESS
+40:START:RELEASE

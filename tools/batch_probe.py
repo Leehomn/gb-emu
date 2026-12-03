@@ -24,6 +24,7 @@ def probe(number, rom, args):
     group = kind = rom_size = ram_size = "未知"
     code, size, exists, note = "未运行", 0, False, ""
     start = time.monotonic()
+    multicolor = False
     try:
         # 清除本条旧截图，防止上次的成功掩盖本次失败。
         shot.unlink(missing_ok=True)
@@ -41,6 +42,8 @@ def probe(number, rom, args):
         cmd = [args.exe, rom, "--probe", str(args.frames), shot]
         if args.press_start:
             cmd.append("--press-start")
+        if args.script is not None:
+            cmd.extend(["--script", args.script])
         try:
             result = subprocess.run(cmd, capture_output=True, timeout=args.timeout)
             code = result.returncode
@@ -56,11 +59,12 @@ def probe(number, rom, args):
                 for _ in range(3):
                     stream.readline()
                 first = stream.readline()
-                if first and all(pixel == first for pixel in stream):
+                multicolor = bool(first) and any(pixel != first for pixel in stream)
+                if first and not multicolor:
                     note += " 单色帧 RGB " + first.decode("ascii").strip()
     except (OSError, ValueError) as err:
         note = str(err)
-    ok = code == 0 and exists and size > 50000
+    ok = code == 0 and exists and size > 50000 and (args.script is None or multicolor)
     row = [number, name, kind, rom_size, ram_size, code, "是" if exists else "否",
            size, "是" if ok else "否", f"{time.monotonic() - start:.2f}", note.strip()]
     return group, ok, row
@@ -70,6 +74,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("roms", nargs="?", type=Path, default=DEFAULT_ROMS)
     parser.add_argument("--frames", type=int, default=180)
+    parser.add_argument("--script", type=Path, help="逐帧按键脚本，优先于 --press-start")
     parser.add_argument("--timeout", type=int, default=60, help="每盒卡带的最长运行秒数")
     parser.add_argument("--press-start", action="store_true", help="第 30 至 39 帧按住 Start")
     parser.add_argument("--exe", type=Path, default=ROOT / "target/release/gb-emu.exe")
@@ -89,7 +94,9 @@ def main():
         passed[group] += ok
         rows.append("| " + " | ".join(str(v).replace("|", r"\|").replace("\n", " ") for v in row) + " |")
     count = sum(passed.values())
-    lines = ["# GB 卡带启动验收", "", f"{args.frames} 帧，自动 Start {'开' if args.press_start else '关'}。"
+    start_mode = '开' if args.press_start and args.script is None else '关'
+    script_note = f"脚本：{args.script}；仅接受非单色截图。" if args.script is not None else ""
+    lines = ["# GB 卡带启动验收", "", f"{args.frames} 帧，自动 Start {start_mode}。{script_note}"
              f"退出码为 0 且本次截图超过 50000 字节计为成功。共 {count}/{len(roms)}（{count/len(roms):.1%}）。",
              "单色帧另行标记。该指标仅验证固定帧截图流程。", "",
              "| 分类 | 成功 | 总数 |", "|---|---:|---:|"]

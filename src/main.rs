@@ -3,6 +3,76 @@
 // 运行：cargo run --release -- roms/<游戏>.gb [--screenshot out.ppm | --play | --wav out.wav | --tone]
 
 use gb_emu::{apu, ppu, Apu, Bus, Cpu};
+
+#[derive(Debug)]
+enum Key { Button(u8), Direction(u8) }
+
+#[derive(Debug)]
+struct Event { frame: u64, key: Key, pressed: bool }
+
+fn parse_script(text: &str) -> Result<Vec<Event>, String> {
+    let mut events = Vec::new();
+    for (index, line) in text.trim_start_matches('\u{feff}').lines().enumerate() {
+        let entry = line.trim();
+        if entry.is_empty() || entry.starts_with('#') { continue; }
+        let invalid = || format!("第 {} 行：{line}（应为 帧号:按键:PRESS|RELEASE）", index + 1);
+        let mut fields = entry.split(':').map(str::trim);
+        let frame = fields.next().and_then(|value| value.parse::<u64>().ok()).ok_or_else(invalid)?;
+        // P1 低四位均为低有效：功能键 A/B/SELECT/START，方向键 RIGHT/LEFT/UP/DOWN。
+        let key = match fields.next() {
+            Some("A") => Key::Button(1), Some("B") => Key::Button(2),
+            Some("SELECT") => Key::Button(4), Some("START") => Key::Button(8),
+            Some("RIGHT") => Key::Direction(1), Some("LEFT") => Key::Direction(2),
+            Some("UP") => Key::Direction(4), Some("DOWN") => Key::Direction(8),
+            _ => return Err(invalid()),
+        };
+        let pressed = match fields.next() {
+            Some("PRESS") => true, Some("RELEASE") => false, _ => return Err(invalid()),
+        };
+        if fields.next().is_some() { return Err(invalid()); }
+        events.push(Event { frame, key, pressed });
+    }
+    events.sort_by_key(|event| event.frame);
+    Ok(events)
+}
+
+fn apply_script(events: &mut std::iter::Peekable<std::vec::IntoIter<Event>>, frame: u64, bus: &mut Bus) {
+    while let Some(event) = events.next_if(|event| event.frame == frame) {
+        let (state, mask) = match event.key {
+            Key::Button(mask) => (&mut bus.joypad_btn, mask),
+            Key::Direction(mask) => (&mut bus.joypad_dir, mask),
+        };
+        if event.pressed { *state &= !mask; } else { *state |= mask; }
+    }
+}
+
+#[cfg(test)]
+mod script_tests {
+    use super::*;
+
+    #[test]
+    fn parses_comments_and_reports_bad_line() {
+        assert_eq!(parse_script(" # 注释\r\n\r\n30:START:PRESS\r\n").unwrap().len(), 1);
+        for bad in ["-1:A:PRESS", "0:X:PRESS", "0:A:TAP", "0:A", "0:A:PRESS:extra"] {
+            let error = parse_script(&format!("# 注释\n\n{bad}")).unwrap_err();
+            assert!(error.contains(&format!("第 3 行：{bad}")));
+        }
+    }
+
+    #[test]
+    fn sorted_events_preserve_order_and_are_consumed() {
+        let mut events = parse_script("2:A:RELEASE\n0:A:PRESS\n0:LEFT:PRESS\n2:A:PRESS\n2:LEFT:RELEASE").unwrap().into_iter().peekable();
+        let mut bus = Bus::new();
+        apply_script(&mut events, 0, &mut bus);
+        assert_eq!((bus.joypad_btn, bus.joypad_dir), (14, 13));
+        apply_script(&mut events, 0, &mut bus);
+        apply_script(&mut events, 1, &mut bus);
+        assert_eq!(events.len(), 3);
+        apply_script(&mut events, 2, &mut bus);
+        assert_eq!((bus.joypad_btn, bus.joypad_dir), (14, 15));
+        assert_eq!(events.len(), 0);
+    }
+}
 fn main() {
     // 带参数 = 跑考卷：cargo run --release -- roms/cpu_instrs.gb [--screenshot out.ppm]
     // --play = 实时窗口玩：cargo run --release -- roms/<游戏>.gb --play
@@ -16,6 +86,22 @@ fn main() {
             (Some(n), Some(path)) if i > 1 && !args[i + 2].starts_with("--") => (n, path),
             _ => { eprintln!("用法：gb-emu ROM --probe 正帧数 输出.ppm [--press-start]"); std::process::exit(2); }
         }
+    });
+    let script = args.iter().position(|arg| arg == "--script").map(|index| {
+        if index <= 1 || args.get(index + 1).is_none_or(|arg| arg.starts_with("--")) {
+            eprintln!("用法：gb-emu ROM --script 脚本路径");
+            std::process::exit(2);
+        }
+        let path = std::path::Path::new(&paths[index + 1]);
+        std::fs::read(path).map_err(|err| err.to_string()).and_then(|bytes| {
+            let text = std::str::from_utf8(&bytes).map_err(|err| {
+                let prefix = &bytes[..err.valid_up_to()];
+                let number = prefix.iter().filter(|&&byte| byte == b'\n').count() + 1;
+                let line = bytes.split(|&byte| byte == b'\n').nth(number - 1).unwrap();
+                format!("第 {number} 行：{}（不是 UTF-8）", String::from_utf8_lossy(line))
+            })?;
+            parse_script(text)
+        }).unwrap_or_else(|err| { eprintln!("{}：{err}", path.display()); std::process::exit(2); })
     });
     if probe.is_none() && args.iter().any(|a| a == "--tone") {
         // 试音：直接触发方波1，跑 1 秒写成 WAV，肉耳验证 APU 发声
@@ -59,6 +145,11 @@ fn main() {
         let mut prev_ly = 0u8;
         let press_start = args.iter().any(|a| a == "--press-start");   // 诊断：自动按Start
         let press_dir = args.iter().any(|a| a == "--press-dir");       // 诊断：周期性乱按方向键（触发游戏声音）
+        if script.is_some() && (press_start || press_dir) {
+            eprintln!("已指定 --script，忽略 --press-start 和 --press-dir");
+        }
+        let (press_start, press_dir) = (press_start && script.is_none(), press_dir && script.is_none());
+        let mut events = script.unwrap_or_default().into_iter().peekable();
         for _i in 0..500_000_000u64 {
             // 诊断脚本：第30~40帧按住 Start（Enter 对应的键位）
             if press_start {
@@ -74,6 +165,7 @@ fn main() {
                     _ => bus.joypad_dir &= !0x04,   // 上
                 }
             }
+            apply_script(&mut events, frames, &mut bus);
             cpu.step(&mut bus);                                   // PPU 内嵌在 Bus 里，随 CPU 访存逐 M-cycle 推进
             if bus.ppu.ly == 0 && prev_ly != 0 { frames += 1; }   // 行号回绕 = 一帧过完
             prev_ly = bus.ppu.ly;
