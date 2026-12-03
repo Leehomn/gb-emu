@@ -160,6 +160,11 @@ impl Bus {
         self.hw.sio_peer = peer;
     }
 
+    /// Inject one JOY BUS master command and return the slave response.
+    pub fn joy_receive_frame(&mut self, cmd: u8, payload: &[u8]) -> Option<Vec<u8>> {
+        self.hw.joy_receive_frame(cmd, payload)
+    }
+
     pub fn new(program: &[u32]) -> Self {
         assert!(program.len() <= ROM_SIZE as usize / 4);
         let bytes = program.iter().flat_map(|word| word.to_le_bytes()).collect();
@@ -459,6 +464,9 @@ impl Bus {
             0x0400_0202..=0x0400_0203 => {
                 self.hw.write(0x0400_0202, u16::from(value) << ((addr & 1) * 8));
             }
+            0x0400_0140 if self.hw.joy_bus() => { self.hw.write(addr, u16::from(value)); }
+            0x0400_0141 | 0x0400_0158..=0x0400_0159 if self.hw.joy_bus() => {}
+            0x0400_0150..=0x0400_0157 if self.hw.joy_bus() => self.hw.write_joy_data(addr, &[value]),
             0x0400_012A if self.hw.uart() => { self.hw.write(addr, u16::from(value)); }
             0x0400_012B if self.hw.uart() => {}
             0x0400_0124..=0x0400_0127 if self.hw.multiplayer() => {}

@@ -1,7 +1,7 @@
 use crate::{Bus, Fault};
 use crate::cpu_bus::{gamepak_rom, vacant_gamepak_halfword};
 use std::collections::VecDeque;
-use std::sync::{Mutex, atomic::{AtomicBool, Ordering}};
+use std::sync::{Mutex, atomic::{AtomicBool, AtomicU8, Ordering}};
 
 #[derive(Default)]
 struct Uart {
@@ -247,6 +247,9 @@ pub(crate) struct Hardware {
     sio_byte: u8,
     sio_control: u16,
     pub(crate) rcnt: u16,
+    joy_control: u8,
+    joy_status: AtomicU8,
+    joy_data: [u8; 8], // RECV followed by TRANS in bus byte order.
     gp_si: bool,
     uart_state: Uart,
     uart_read_irq: AtomicBool,
@@ -406,6 +409,13 @@ impl Hardware {
                 (self.rcnt & 0x81f0) | (self.rcnt & outputs) | (si & !outputs)
             }
             0x0400_0134 => self.rcnt & 0xC1F0,
+            0x0400_0140 if self.joy_bus() => u16::from(self.joy_control),
+            0x0400_0150..=0x0400_0156 if self.joy_bus() => {
+                let offset = (addr - 0x0400_0150) as usize;
+                if offset < 4 { self.joy_status.fetch_and(!2, Ordering::Relaxed); }
+                u16::from_le_bytes([self.joy_data[offset], self.joy_data[offset + 1]])
+            }
+            0x0400_0158 if self.joy_bus() => u16::from(self.joy_status.load(Ordering::Relaxed)),
             0x0400_0132 => self.key_control,
             0x0400_0200 => self.enable,
             0x0400_0202 => self.interrupt_flags(),
@@ -508,6 +518,13 @@ impl Hardware {
                 else { self.uart_state.pending = Some(value as u8); }
             }
             0x0400_012A => self.sio_byte = value as u8,
+            0x0400_0140 if self.joy_bus() => {
+                self.joy_control = (self.joy_control & 7 & !(value as u8)) | (value as u8 & 0x40);
+            }
+            0x0400_0150..=0x0400_0156 if self.joy_bus() => {
+                self.write_joy_data(addr, &value.to_le_bytes());
+            }
+            0x0400_0158 if self.joy_bus() => {}
             0x0400_0134 => self.write_rcnt(value),
             0x0400_0132 => self.key_control = value & 0xC3FF,
             0x0400_0200 => self.enable = value & 0x3FFF,
@@ -590,6 +607,43 @@ impl Hardware {
         self.flags = self.interrupt_flags();
         self.link = Some(port);
         self.configure_link(false);
+    }
+
+    pub(crate) fn joy_bus(&self) -> bool { self.rcnt & 0xc000 == 0xc000 }
+
+    pub(crate) fn write_joy_data(&mut self, addr: u32, bytes: &[u8]) {
+        let offset = (addr - 0x0400_0150) as usize;
+        self.joy_data[offset..offset + bytes.len()].copy_from_slice(bytes);
+        if offset >= 4 { *self.joy_status.get_mut() |= 8; }
+    }
+
+    pub(crate) fn joy_receive_frame(&mut self, cmd: u8, payload: &[u8]) -> Option<Vec<u8>> {
+        if !self.joy_bus() { return None; }
+        let status = self.joy_status.get_mut();
+        match (cmd, payload) {
+            (0x00, []) => Some(vec![0, 4, *status]),
+            (0x15, data) if data.len() == 4 => {
+                self.joy_data[..4].copy_from_slice(data);
+                self.joy_control |= 2;
+                *status |= 2;
+                Some(vec![*status])
+            }
+            (0x14, []) => {
+                self.joy_control |= 4;
+                *status &= !8;
+                let mut reply = self.joy_data[4..].to_vec();
+                reply.push(*status);
+                Some(reply)
+            }
+            (0xff, []) => {
+                self.joy_data[..4].fill(0);
+                *status = 0;
+                self.joy_control = (self.joy_control & 0x40) | 1;
+                if self.joy_control & 0x40 != 0 { self.flags |= 0x80; }
+                Some(vec![0, 4, *status])
+            }
+            _ => None,
+        }
     }
 
     fn general_purpose(&self) -> bool { self.rcnt & 0xc000 == 0x8000 }
