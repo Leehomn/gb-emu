@@ -265,11 +265,14 @@ impl Bus {
         }
     }
     fn read_rom(&self, addr: u16) -> u8 {
-        if self.cart.is_empty() { return 0xFF; }
         let (lo, hi) = self.rom_offsets();
         let base = if addr < 0x4000 { lo } else { hi };
         let off = base | (addr as usize & 0x3FFF);
-        self.cart[off & (self.cart.len() - 1)]
+        if self.cart.len().is_power_of_two() {
+            self.cart[off & (self.cart.len() - 1)]
+        } else {
+            self.cart.get(off).copied().unwrap_or(0xFF)
+        }
     }
     fn ram_addr(&self, addr: u16) -> usize {
         if self.is_mbc2() { return usize::from(addr - 0xA000); }
@@ -1644,6 +1647,20 @@ mod tests {
         assert_eq!(bus.rom_bank, 0x1FF);
         bus.write(0x3000, 0x00);
         assert_eq!(bus.rom_bank, 0x0FF);
+    }
+
+    #[test] fn mbc5_trimmed_rom_keeps_present_banks_distinct() {
+        let mut rom = vec![0; 80 * 0x4000];
+        rom[0x147] = 0x1B;
+        rom[0x148] = 0x06;
+        rom[0x09 * 0x4000] = 0xFA;
+        rom[0x39 * 0x4000] = 0xC3;
+        let mut bus = Bus::new();
+        bus.load_rom(&rom);
+        bus.write(0x2000, 0x39);
+        assert_eq!(bus.read(0x4000), 0xC3);
+        bus.write(0x2000, 80);
+        assert_eq!(bus.read(0x4000), 0xFF);
     }
 
     #[test] fn mbc5_ram_bank_switch() {
