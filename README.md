@@ -24,7 +24,7 @@ GBA 网页支持键盘和触屏，声音通过「开启声音」打开。载入�
 | GB | Mooneye | MBC1 **13/13**，MBC5 **8/8**，OAM DMA **6/6** |
 | GB | [Mealybug Tearoom](https://github.com/mattcurrie/mealybug-tearoom-tests) | DMG 画面逐像素对比 **24/24** |
 | GBC | [cgb-acid2](https://github.com/mattcurrie/cgb-acid2) | **23,040 个像素**与参考图一致 |
-| GB/GBC | 中文商业卡带批量验收 | **59/59** 启动并出画面（MBC1 35、MBC2 2、MBC3 5、MBC5 16、无 MBC 1），皮卡丘 `.gbc` 彩色渲染正确 |
+| GB/GBC | 中文商业卡带批量验收 | **59/59** 启动并出画面（MBC1 35、MBC2 2、MBC3 5、MBC5 16、无 MBC 1），皮卡丘 `.gbc` 彩色渲染正确；GBC 中文全集 **308/309** 启动出画面（MBC1 5/5、MBC3 21/21、MBC5 282/282），唯一失败为下载损坏的 0 字节文件，非模拟器问题 |
 | GBA | [jsmolka ARM / Thumb](https://github.com/jsmolka/gba-tests) | 两个指令测试 ROM 均显示全部通过 |
 | GBA | [mGBA Test Suite](https://github.com/mgba-emu/suite) | [双 BIOS 基线](gba-cpu/README.md#cpu-时序和-bios-验收)：移位 **140/140**，进借位 **93/93**，长乘法 **72/72**，时序 **1954/2020**，内存 **1552/1552**，BIOS 数学 **615/615**，定时器计数 **936/936**，其他边界 **12/12** |
 | GBA | [NanoBoyAdvance 显存时序 ROM](https://github.com/nba-emu/hw-test/tree/master/ppu/ram-access-timing) | 背景显存 **11 组**、精灵 **14 组**、调色板 **3 组**、显示控制 **4 组**。逐拍访问测试每组测量 **1,231 个位置** |
