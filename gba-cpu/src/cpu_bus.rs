@@ -179,9 +179,8 @@ impl Bus {
     }
 
     fn sample_opcode(&mut self, addr: u32, width: u32) -> Option<u32> {
-        // Minimal ARM IRQ wrapper while IntrWait is suspended. Run the cartridge's
-        // handler on the IRQ stack so its IF acknowledgement and BIOS flags are real.
-        if self.bios.is_none() && self.bios_wait.is_some() && width == 4 {
+        // Without a BIOS, dispatch all IRQs through the cartridge's ARM handler.
+        if self.bios.is_none() && width == 4 {
             match addr {
                 0x18 => return Some(0xea00_0042), // b 0x128
                 0x128 => return Some(0xe92d_500f), // push {r0-r3,r12,lr}

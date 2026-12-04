@@ -1083,7 +1083,9 @@ impl Cpu {
         let pc = self.pc();
         let width = self.instruction_width();
         let pipeline = self.pipeline.filter(|pipe| pipe.pc == pc && pipe.width == width);
-        if !self.irq_masked && (bus.bios.is_some() || bus.bios_wait.is_some()) && bus.hw.irq_pending() {
+        if !self.irq_masked && bus.hw.irq_pending()
+            && (bus.bios.is_some() || bus.read_word(0x0300_7ffc)? != 0)
+        {
             // 异常前还有一次取指。上一条指令访问数据后，这次取指失去顺序访问状态。
             let sequential = pipeline.is_none_or(|pipe| pipe.next_fetch_sequential);
             bus.clock_irq_fetch(pc.wrapping_add(2 * width), width, sequential)?;

@@ -119,7 +119,7 @@ cargo test --release --offline --locked --test pong -- --ignored --nocapture
 
 桌面窗口按 Enter 开局，开球倒计时结束后用上下键移动球拍，Esc 退出。测试自动进入对局，比较无输入和上下按键三种情况下的球拍像素位置，并输出 `target/pong-verified.ppm`。
 
-无 BIOS 时，`VBlankIntrWait` 的当前实现会直接推进到下一次 VBlank，期间继续更新扫描线、定时器和 DMA。这个近似省略了 BIOS 与游戏之间的中断处理流程。
+无 BIOS 时，普通运行和 `IntrWait` / `VBlankIntrWait` 都通过 ARM IRQ 向量调用 `[0x03007FFC]`。与真机不同，指针为零时暂缓投递，不清 IF；安装处理程序后仍可响应挂起的 IRQ。客机负责应答 IF，并把已处理的位 OR 到 `0x03007FF8`，等待服务只消费所请求的标志位。
 
 ## Tonc 图块背景验收
 
