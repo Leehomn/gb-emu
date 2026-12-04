@@ -243,13 +243,58 @@ impl<'a> CpuBus<'a> {
         !gamepak_rom(self.pc) || self.jumped || self.bus.hw.waitcnt & 0x4000 != 0
     }
 
-    pub fn biosless_swi(&mut self, service: u8) -> Result<bool, Fault> {
+    pub fn biosless_swi(&mut self, service: u8, args: &mut [u32]) -> Result<bool, Fault> {
         match service {
             2 | 3 => {
                 self.fetch(true)?;
                 self.bus.hw.set_power(if service == 2 { 0 } else { 0x80 });
             }
             5 => self.bus.wait_for_vblank()?,
+            0x0B | 0x0C => {
+                let (mut src, mut dst, mode) = (args[0], args[1], args[2]);
+                let count = mode & 0x001f_ffff;
+                let fill = mode & (1 << 24) != 0;
+                let fast = service == 0x0C;
+                let word = fast || mode & (1 << 26) != 0;
+                let width = if word { 4 } else { 2 };
+                // GBATEK「BIOS Memory Copy」：源区间触及 BIOS 时不传输。
+                if count == 0 || src & 0x0e00_0000 == 0
+                    || src.wrapping_add(count * width) & 0x0e00_0000 == 0
+                {
+                    return Ok(true);
+                }
+                if fast {
+                    // GBATEK「BIOS Memory Copy / CpuFastSet」：整块先读后写；填充只做一次 LDR。
+                    let mut block = [0; 8];
+                    if fill { block.fill(self.load_word(src)?); }
+                    for _ in 0..count.div_ceil(8) {
+                        if !fill {
+                            for slot in &mut block {
+                                *slot = self.read_word(src)?;
+                                src = src.wrapping_add(4);
+                            }
+                        }
+                        for value in block {
+                            self.write_word(dst, value)?;
+                            dst = dst.wrapping_add(4);
+                        }
+                    }
+                } else {
+                    // GBATEK「BIOS Memory Copy / CpuSet」：字走 LDM/STM，半字走 LDRH/STRH。
+                    let mut value = 0;
+                    for index in 0..count {
+                        if !fill || index == 0 {
+                            value = if word { self.read_word(src)? } else { self.load_half(src)? };
+                            if !fill { src = src.wrapping_add(width); }
+                        }
+                        if word { self.write_word(dst, value)?; }
+                        else { self.write_half(dst, value as u16)?; }
+                        dst = dst.wrapping_add(width);
+                    }
+                }
+                args[0] = src;
+                args[1] = dst;
+            }
             _ => return Ok(false),
         }
         Ok(true)

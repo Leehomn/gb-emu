@@ -1273,7 +1273,7 @@ impl Cpu {
             if bus.has_bios() {
                 return Ok(bus.jump(self.enter_exception(0x13, 8, pc.wrapping_add(4))));
             }
-            if word & 0x0000_FFFF == 0 && bus.biosless_swi(((word >> 16) & 0xFF) as u8)? {
+            if word & 0x0000_FFFF == 0 && bus.biosless_swi(((word >> 16) & 0xFF) as u8, &mut self.regs[..3])? {
                 return Ok(pc.wrapping_add(4));
             }
             return Err(Fault::Unsupported(word));
@@ -1717,7 +1717,7 @@ impl Cpu {
             0xDF00..=0xDFFF if bus.has_bios() => {
                 return Ok(bus.jump(self.enter_exception(0x13, 8, pc.wrapping_add(2))));
             }
-            0xDF00..=0xDFFF if bus.biosless_swi(word as u8)? => {}
+            0xDF00..=0xDFFF if bus.biosless_swi(word as u8, &mut self.regs[..3])? => {}
             0xE000..=0xE7FF => {
                 let offset = ((word << 5) as i16 >> 4) as i32 as u32;
                 return Ok(bus.jump(pc.wrapping_add(4).wrapping_add(offset)));
