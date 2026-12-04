@@ -295,9 +295,127 @@ impl<'a> CpuBus<'a> {
                 args[0] = src;
                 args[1] = dst;
             }
+            0x11..=0x18 => self.bios_decompress(service, args)?,
             _ => return Ok(false),
         }
         Ok(true)
+    }
+
+    fn next_byte(&mut self, address: &mut u32) -> Result<u8, Fault> {
+        let value = self.read_byte(*address)?;
+        *address = address.wrapping_add(1);
+        Ok(value)
+    }
+
+    fn bios_decompress(&mut self, service: u8, args: &mut [u32]) -> Result<(), Fault> {
+        let header = self.read_word(args[0])?;
+        let mut src = args[0].wrapping_add(4);
+        let mut dst = args[1];
+        let mut remaining = header >> 8;
+        let halfwords = matches!(service, 0x12 | 0x15 | 0x17);
+        let mut low = 0;
+        let mut emit = |bus: &mut Self, addr: &mut u32, value: u8| -> Result<(), Fault> {
+            if !halfwords { bus.write_byte(*addr, value)?; }
+            else if *addr & 1 == 0 { low = value; }
+            else { bus.write_half(*addr & !1, u16::from_le_bytes([low, value]))?; }
+            *addr = addr.wrapping_add(1);
+            Ok(())
+        };
+        match service {
+            0x11 | 0x12 => while remaining != 0 {
+                let flags = self.next_byte(&mut src)?;
+                for bit in (0..8).rev() {
+                    if remaining == 0 { break; }
+                    if flags & (1 << bit) == 0 {
+                        let value = self.next_byte(&mut src)?;
+                        emit(self, &mut dst, value)?;
+                        remaining -= 1;
+                    } else {
+                        let first = u32::from(self.next_byte(&mut src)?);
+                        let second = u32::from(self.next_byte(&mut src)?);
+                        let distance = ((first & 15) << 8 | second) + 1;
+                        let count = ((first >> 4) + 3).min(remaining);
+                        for _ in 0..count {
+                            let addr = dst.wrapping_sub(distance);
+                            let value = if halfwords {
+                                (self.read_half(addr & !1)? >> ((addr & 1) * 8)) as u8
+                            } else { self.read_byte(addr)? };
+                            emit(self, &mut dst, value)?;
+                        }
+                        remaining -= count;
+                    }
+                }
+            },
+            0x13 => self.bios_huffman(header, &mut src, &mut dst)?,
+            0x14 | 0x15 => while remaining != 0 {
+                let control = self.next_byte(&mut src)?;
+                let repeat = control & 0x80 != 0;
+                let count = (u32::from(control & 127) + if repeat { 3 } else { 1 }).min(remaining);
+                let mut value = self.next_byte(&mut src)?;
+                for index in 0..count {
+                    if !repeat && index != 0 { value = self.next_byte(&mut src)?; }
+                    emit(self, &mut dst, value)?;
+                }
+                remaining -= count;
+            },
+            0x16 | 0x17 => {
+                let mut value = 0u8;
+                let count = if halfwords { remaining.next_multiple_of(2) } else { remaining };
+                for _ in 0..count {
+                    value = value.wrapping_add(self.next_byte(&mut src)?);
+                    emit(self, &mut dst, value)?;
+                }
+            }
+            0x18 => {
+                let mut value = 0u16;
+                for _ in 0..remaining.div_ceil(2) {
+                    value = value.wrapping_add(self.read_half(src)?);
+                    self.write_half(dst, value)?;
+                    src = src.wrapping_add(2);
+                    dst = dst.wrapping_add(2);
+                }
+            }
+            _ => unreachable!(),
+        }
+        args[..2].copy_from_slice(&[src, dst]);
+        Ok(())
+    }
+
+    fn bios_huffman(&mut self, header: u32, src: &mut u32, dst: &mut u32) -> Result<(), Fault> {
+        let width = header & 15;
+        if !matches!(width, 4 | 8) { return Err(Fault::Unsupported(header)); }
+        let tree = *src;
+        let tree_bytes = 2 * (1 + u32::from(self.read_byte(tree)?));
+        *src = tree.wrapping_add(tree_bytes);
+        let mut bits = 0u32;
+        let mut available = 0;
+        for _ in 0..(header >> 8).div_ceil(4) {
+            let mut word = 0;
+            for shift in (0..32).step_by(width as usize) {
+                let mut node = 1;
+                loop {
+                    if available == 0 {
+                        bits = self.read_word(*src)?;
+                        *src = src.wrapping_add(4);
+                        available = 32;
+                    }
+                    let branch = bits >> 31;
+                    bits <<= 1;
+                    available -= 1;
+                    let descriptor = self.read_byte(tree.wrapping_add(node))?;
+                    node = (node & !1) + 2 * (1 + u32::from(descriptor & 63)) + branch;
+                    if node >= tree_bytes { return Err(Fault::Unsupported(header)); }
+                    if descriptor & (0x80 >> branch) != 0 {
+                        let symbol = u32::from(self.read_byte(tree.wrapping_add(node))?);
+                        word |= (symbol & ((1 << width) - 1)) << shift;
+                        break;
+                    }
+                }
+            }
+            self.write_word(*dst, word)?;
+            *dst = dst.wrapping_add(4);
+        }
+        Ok(())
     }
 
     pub fn finish(mut self, next: u32, width: u32) -> Result<Pipeline, Fault> {
