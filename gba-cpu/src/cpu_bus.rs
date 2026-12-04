@@ -1,6 +1,12 @@
 use crate::{Bus, Fault};
 
 #[derive(Clone, Copy)]
+pub(crate) struct IntrWait {
+    mask: u16,
+    irq_masked: bool,
+}
+
+#[derive(Clone, Copy)]
 pub(crate) struct Pipeline {
     pub pc: u32,
     pub width: u32,
@@ -173,6 +179,20 @@ impl Bus {
     }
 
     fn sample_opcode(&mut self, addr: u32, width: u32) -> Option<u32> {
+        // Minimal ARM IRQ wrapper while IntrWait is suspended. Run the cartridge's
+        // handler on the IRQ stack so its IF acknowledgement and BIOS flags are real.
+        if self.bios.is_none() && self.bios_wait.is_some() && width == 4 {
+            match addr {
+                0x18 => return Some(0xea00_0042), // b 0x128
+                0x128 => return Some(0xe92d_500f), // push {r0-r3,r12,lr}
+                0x12c => return Some(0xe3a0_0301), // mov r0,#0x04000000
+                0x130 => return Some(0xe28f_e000), // add lr,pc,#0
+                0x134 => return Some(0xe510_f004), // ldr pc,[r0,#-4]
+                0x138 => return Some(0xe8bd_500f),
+                0x13c => return Some(0xe25e_f004), // subs pc,lr,#4
+                _ => {}
+            }
+        }
         let word = if width == 2 { self.fetch_thumb(addr).ok().map(u32::from) }
             else { self.read_word(addr).ok() };
         if addr < 0x4000 && word.is_some() {
@@ -210,12 +230,13 @@ pub(crate) struct CpuBus<'a> {
     read_data: bool,
     data_after_dma: bool,
     jumped: bool,
+    swi_target: Option<u32>,
 }
 
 impl<'a> CpuBus<'a> {
     pub fn new(bus: &'a mut Bus, pc: u32, width: u32, decoded: Option<u32>) -> Self {
         Self { bus, pc, width, decoded, fetched: None, fetch_pending: true,
-            previous_data: None, read_data: false, data_after_dma: false, jumped: false }
+            previous_data: None, read_data: false, data_after_dma: false, jumped: false, swi_target: None }
     }
 
     pub fn has_bios(&self) -> bool { self.bus.bios.is_some() }
@@ -243,13 +264,74 @@ impl<'a> CpuBus<'a> {
         !gamepak_rom(self.pc) || self.jumped || self.bus.hw.waitcnt & 0x4000 != 0
     }
 
-    pub fn biosless_swi(&mut self, service: u8, args: &mut [u32]) -> Result<bool, Fault> {
+    pub fn swi_next_pc(&self) -> u32 {
+        self.swi_target.unwrap_or(self.pc.wrapping_add(self.width))
+    }
+
+    pub fn biosless_swi(&mut self, service: u8, cpu: &mut crate::Cpu) -> Result<bool, Fault> {
+        let args = &mut cpu.regs;
         match service {
+            0 => {
+                let target = if self.bus.iwram[0x7ffa] == 0 { crate::ROM_START } else { crate::RAM_START };
+                self.bus.iwram[0x7e00..].fill(0);
+                self.bus.bios_wait = None;
+                cpu.apply_cpsr(0x1f);
+                cpu.regs[..13].fill(0);
+                cpu.regs[13] = 0x0300_7f00;
+                cpu.regs[14] = target;
+                cpu.sp_lr[2] = [0x0300_7fa0, 0];
+                cpu.sp_lr[3] = [0x0300_7fe0, 0];
+                cpu.spsr[2..=3].fill(0);
+                self.swi_target = Some(self.jump(target));
+            }
+            1 => self.register_ram_reset(args[0]),
             2 | 3 => {
                 self.fetch(true)?;
                 self.bus.hw.set_power(if service == 2 { 0 } else { 0x80 });
             }
-            5 => self.bus.wait_for_vblank()?,
+            4 | 5 => {
+                let wait = self.bus.bios_wait.unwrap_or(IntrWait {
+                    mask: if service == 5 { 1 } else { args[1] as u16 },
+                    irq_masked: cpu.irq_masked,
+                });
+                let mask = wait.mask;
+                let first = self.bus.bios_wait.is_none();
+                self.write_half(0x0400_0208, 1)?;
+                let flags = self.read_half(0x0300_7ff8)?;
+                self.write_half(0x0300_7ff8, flags & !mask)?;
+                if flags & mask == 0 || (first && (service == 5 || args[0] != 0)) {
+                    cpu.irq_masked = false;
+                    self.bus.bios_wait = Some(wait);
+                    self.bus.hw.set_power(0);
+                    self.swi_target = Some(self.jump(self.pc));
+                } else {
+                    cpu.irq_masked = wait.irq_masked;
+                    self.bus.bios_wait = None;
+                }
+            }
+            6 | 7 => {
+                let reverse = usize::from(service == 7);
+                let numerator = args[reverse] as i32;
+                let divisor = args[1 - reverse] as i32;
+                if divisor == 0 && numerator.unsigned_abs() > 1 {
+                    // The BIOS divisor-normalization loop keeps shifting zero.
+                    self.swi_target = Some(self.jump(self.pc));
+                } else {
+                    let (q, r) = if divisor == 0 {
+                        (if numerator < 0 { -1 } else { 1 }, numerator)
+                    } else {
+                        (numerator.wrapping_div(divisor), numerator.wrapping_rem(divisor))
+                    };
+                    args[0] = q as u32;
+                    args[1] = r as u32;
+                    args[3] = q.unsigned_abs();
+                }
+            }
+            8 => args[0] = args[0].isqrt(),
+            9 => args[0] = bios_atan(args[0] as i16 as i32) as u32,
+            10 => args[0] = bios_atan2(args[0] as i16 as i32, args[1] as i16 as i32),
+            14 | 15 => self.affine_set(service == 14, args)?,
+            16 => self.bit_unpack(args)?,
             0x0B | 0x0C => {
                 let (mut src, mut dst, mode) = (args[0], args[1], args[2]);
                 let count = mode & 0x001f_ffff;
@@ -299,6 +381,115 @@ impl<'a> CpuBus<'a> {
             _ => return Ok(false),
         }
         Ok(true)
+    }
+
+    fn register_ram_reset(&mut self, mask: u32) {
+        let bus = &mut self.bus;
+        let io = 0x0400_0000;
+        bus.io_write(io, 0x80);
+        // Without bit 5 the BIOS skips its block fill; two later stores
+        // then land at 0x114 (unused) and the low byte of SIODATA32.
+        if mask & 32 == 0 { let _ = bus.write_byte(io + 0x120, 7); }
+        if mask & 1 != 0 { bus.ram.fill(0); }
+        if mask & 2 != 0 { bus.iwram[..0x7e00].fill(0); }
+        if mask & 4 != 0 { bus.palette.fill(0); }
+        if mask & 8 != 0 { bus.vram.fill(0); }
+        if mask & 16 != 0 { bus.oam.fill(0); }
+        if mask & 32 != 0 {
+            for addr in (0x110..0x130).chain(0x140..0x160).step_by(2) {
+                bus.io_write(io + addr, 0);
+            }
+            bus.io_write(io + 0x134, 0x8000);
+            bus.io_write(io + 0x140, 7); // acknowledge JOYCNT flags
+        }
+        if mask & 64 != 0 {
+            bus.io_write(io + 0x84, 0);
+            bus.io_write(io + 0x84, 0x80);
+            bus.io_write(io + 0x82, 0x880e);
+            for bank in [0, 0x40] {
+                bus.io_write(io + 0x70, bank);
+                for addr in (0x90..0xa0).step_by(2) { bus.io_write(io + addr, 0); }
+            }
+            let bias = bus.io_read(io + 0x88).unwrap_or(0) & 0x03ff;
+            bus.io_write(io + 0x88, bias);
+            bus.io_write(io + 0x84, 0);
+        }
+        if mask & 128 != 0 {
+            for addr in (4..0x60).chain(0xb0..0x110).step_by(2) {
+                bus.io_write(io + addr, 0);
+            }
+            for addr in [0x20, 0x26, 0x30, 0x36] { bus.io_write(io + addr, 0x100); }
+            for addr in [0x132, 0x200, 0x204, 0x208] { bus.io_write(io + addr, 0); }
+            bus.io_write(io + 0x202, 0xffff);
+        }
+    }
+
+    fn affine_set(&mut self, bg: bool, args: &[u32]) -> Result<(), Fault> {
+        let (mut src, mut dst) = (args[0], args[1]);
+        let stride = if bg { 2 } else { args[3] };
+        for _ in 0..args[2] as i32 {
+            let scale = src.wrapping_add(if bg { 12 } else { 0 });
+            let sx = self.read_half(scale)? as i16 as i32;
+            let sy = self.read_half(scale.wrapping_add(2))? as i16 as i32;
+            let angle = (self.read_half(scale.wrapping_add(4))? >> 8) as u8;
+            let sin = bios_sine(angle);
+            let cos = bios_sine(angle.wrapping_add(64));
+            let matrix = [sx * cos >> 14, -(sx * sin >> 14), sy * sin >> 14, sy * cos >> 14];
+            let origin = if bg {
+                let tx = self.read_word(src)?;
+                let ty = self.read_word(src.wrapping_add(4))?;
+                let x = self.read_half(src.wrapping_add(8))? as i16 as i32;
+                let y = self.read_half(src.wrapping_add(10))? as i16 as i32;
+                let start = |t: u32, a: i32, b: i32|
+                    t.wrapping_sub(a.wrapping_mul(x) as u32).wrapping_sub(b.wrapping_mul(y) as u32);
+                Some([start(tx, matrix[0], matrix[1]), start(ty, matrix[2], matrix[3])])
+            } else { None };
+            for value in matrix {
+                self.write_half(dst, value as u16)?;
+                dst = dst.wrapping_add(stride);
+            }
+            if let Some(origin) = origin {
+                for value in origin {
+                    self.write_word(dst, value)?;
+                    dst = dst.wrapping_add(4);
+                }
+            }
+            src = src.wrapping_add(if bg { 20 } else { 8 });
+        }
+        Ok(())
+    }
+
+    fn bit_unpack(&mut self, args: &[u32]) -> Result<(), Fault> {
+        let (mut src, mut dst, info) = (args[0], args[1], args[2]);
+        let count = self.read_half(info)?;
+        if count == 0 || src & 0x0e00_0000 == 0
+            || src.wrapping_add(u32::from(count)) & 0x0e00_0000 == 0
+        {
+            return Ok(());
+        }
+        let from = self.read_byte(info.wrapping_add(2))?;
+        let to = self.read_byte(info.wrapping_add(3))?;
+        let offset = self.read_word(info.wrapping_add(4))?;
+        if !matches!(from, 1|2|4|8) || !matches!(to, 1|2|4|8|16|32) {
+            return Err(Fault::Unsupported(if self.width == 2 { 0xdf10 } else { 0xef10_0000 }));
+        }
+        let (mut word, mut bits) = (0, 0);
+        for _ in 0..count {
+            let byte = u32::from(self.next_byte(&mut src)?);
+            for shift in (0..8).step_by(from as usize) {
+                let mut unit = (byte >> shift) & ((1 << from) - 1);
+                if unit != 0 || offset >> 31 != 0 { unit += offset & 0x7fff_ffff; }
+                word |= unit << bits;
+                bits += to;
+                if bits == 32 {
+                    self.write_word(dst, word)?;
+                    dst = dst.wrapping_add(4);
+                    word = 0;
+                    bits = 0;
+                }
+            }
+        }
+        Ok(())
     }
 
     fn next_byte(&mut self, address: &mut u32) -> Result<u8, Fault> {
@@ -566,4 +757,38 @@ fn guest_write(result: Result<(), Fault>) -> Result<(), Fault> {
         Err(Fault::ReadOnly(_) | Fault::Unmapped(_)) => Ok(()),
         _ => result,
     }
+}
+
+fn bios_sine(angle: u8) -> i32 {
+    const QUARTER: [i32; 65] = [
+        0, 402, 803, 1205, 1605, 2005, 2404, 2801, 3196, 3589,
+        3980, 4369, 4756, 5139, 5519, 5896, 6269, 6639, 7005, 7366,
+        7723, 8075, 8423, 8765, 9102, 9434, 9759, 10079, 10393, 10701,
+        11002, 11297, 11585, 11866, 12139, 12406, 12665, 12916, 13159, 13395,
+        13622, 13842, 14053, 14255, 14449, 14634, 14810, 14978, 15136, 15286,
+        15426, 15557, 15678, 15790, 15892, 15985, 16069, 16142, 16206, 16260,
+        16305, 16339, 16364, 16379, 16384
+    ];
+    let phase = usize::from(angle & 63);
+    let value = QUARTER[if angle & 64 == 0 { phase } else { 64 - phase }];
+    if angle & 128 == 0 { value } else { -value }
+}
+
+fn bios_atan(t: i32) -> i32 {
+    let a = -(t * t >> 14);
+    let mut b: i32 = 0xa9;
+    for c in [0x390, 0x91c, 0xfb6, 0x16aa, 0x2081, 0x3651, 0xa2f9] {
+        b = (b.wrapping_mul(a) >> 14) + c;
+    }
+    t.wrapping_mul(b) >> 16
+}
+
+fn bios_atan2(x: i32, y: i32) -> u32 {
+    if y == 0 { return if x < 0 { 0x8000 } else { 0 }; }
+    let angle = if x.abs() >= y.abs() {
+        bios_atan((y << 14) / x) + if x < 0 { 0x8000 } else { 0 }
+    } else {
+        (if y < 0 { 0xc000 } else { 0x4000 }) - bios_atan((x << 14) / y)
+    };
+    angle as u32 & 0xffff
 }

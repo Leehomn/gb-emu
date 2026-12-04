@@ -144,6 +144,7 @@ pub struct Bus {
     bios: Option<Vec<u8>>,
     bios_latch: u32,
     gamepak_prefetch: cpu_bus::GamePakPrefetch,
+    bios_wait: Option<cpu_bus::IntrWait>,
     iwram: Box<[u8]>,
     cartridge_save: CartridgeSave,
     rtc: Option<rtc::Rtc>,
@@ -193,6 +194,7 @@ impl Bus {
             hw: hardware::Hardware::default(),
             bios: None,
             bios_latch: 0,
+            bios_wait: None,
             gamepak_prefetch: cpu_bus::GamePakPrefetch::default(),
             iwram: vec![0; 32 * 1024].into_boxed_slice(),
             cartridge_save: CartridgeSave::from_rom(&rom),
@@ -1081,7 +1083,7 @@ impl Cpu {
         let pc = self.pc();
         let width = self.instruction_width();
         let pipeline = self.pipeline.filter(|pipe| pipe.pc == pc && pipe.width == width);
-        if !self.irq_masked && bus.bios.is_some() && bus.hw.irq_pending() {
+        if !self.irq_masked && (bus.bios.is_some() || bus.bios_wait.is_some()) && bus.hw.irq_pending() {
             // 异常前还有一次取指。上一条指令访问数据后，这次取指失去顺序访问状态。
             let sequential = pipeline.is_none_or(|pipe| pipe.next_fetch_sequential);
             bus.clock_irq_fetch(pc.wrapping_add(2 * width), width, sequential)?;
@@ -1273,8 +1275,8 @@ impl Cpu {
             if bus.has_bios() {
                 return Ok(bus.jump(self.enter_exception(0x13, 8, pc.wrapping_add(4))));
             }
-            if word & 0x0000_FFFF == 0 && bus.biosless_swi(((word >> 16) & 0xFF) as u8, &mut self.regs[..3])? {
-                return Ok(pc.wrapping_add(4));
+            if word & 0x0000_FFFF == 0 && bus.biosless_swi(((word >> 16) & 0xFF) as u8, self)? {
+                return Ok(bus.swi_next_pc());
             }
             return Err(Fault::Unsupported(word));
         }
@@ -1717,7 +1719,7 @@ impl Cpu {
             0xDF00..=0xDFFF if bus.has_bios() => {
                 return Ok(bus.jump(self.enter_exception(0x13, 8, pc.wrapping_add(2))));
             }
-            0xDF00..=0xDFFF if bus.biosless_swi(word as u8, &mut self.regs[..3])? => {}
+            0xDF00..=0xDFFF if bus.biosless_swi(word as u8, self)? => return Ok(bus.swi_next_pc()),
             0xE000..=0xE7FF => {
                 let offset = ((word << 5) as i16 >> 4) as i32 as u32;
                 return Ok(bus.jump(pc.wrapping_add(4).wrapping_add(offset)));

@@ -20,9 +20,9 @@ fn loads_adds_and_stores_real_arm_words() {
 
 #[test]
 fn unsupported_instruction_leaves_pc_unchanged() {
-    let mut bus = Bus::new(&[0xEF000000]); // SWI：这一阶段尚未实现。
+    let mut bus = Bus::new(&[0xEFFF0000]); // Reserved SWI 0xff.
     let mut cpu = Cpu::new();
-    assert_eq!(cpu.step(&mut bus), Err(Fault::Unsupported(0xEF000000)));
+    assert_eq!(cpu.step(&mut bus), Err(Fault::Unsupported(0xEFFF0000)));
     assert_eq!(cpu.pc(), ROM_START);
 }
 
