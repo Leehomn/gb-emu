@@ -41,7 +41,7 @@ pub extern "C" fn load_rom() -> bool {
         let cpu = if let Some(bios) = &player.bios {
             if bus.load_bios(bios.clone()).is_err() { return false; }
             Cpu::from_reset()
-        } else { Cpu::new() };
+        } else { Cpu::skip_bios(&mut bus) };
         player.cartridge = Some((bus, cpu));
         player.audio.clear();
         true

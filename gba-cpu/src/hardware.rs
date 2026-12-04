@@ -1132,6 +1132,11 @@ impl Bus {
 impl Hardware {
     pub(crate) fn clock(&self) -> u64 { self.clock }
 
+    pub(crate) fn skip_boot_display(&mut self) {
+        self.line = 0x7e;
+        self.dot = HBLANK_START - 117;
+    }
+
     pub(crate) fn take_dma_bus_access(&mut self) -> bool {
         std::mem::take(&mut self.dma_last_access)
     }

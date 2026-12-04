@@ -3,7 +3,7 @@ use std::collections::VecDeque;
 fn main() {
  for path in std::env::args().skip(1) {
     let mut bus = Bus::from_rom(std::fs::read(&path).unwrap()).unwrap();
-    let mut cpu = Cpu::new();
+    let mut cpu = Cpu::skip_bios(&mut bus);
     let mut trace = VecDeque::new();
     for i in 0..2_000_000 {
         let pc = cpu.pc();

@@ -4,6 +4,7 @@ use crate::{Bus, Fault};
 pub(crate) struct IntrWait {
     mask: u16,
     irq_masked: bool,
+    saved_ip: u32,
 }
 
 #[derive(Clone, Copy)]
@@ -181,15 +182,20 @@ impl Bus {
     fn sample_opcode(&mut self, addr: u32, width: u32) -> Option<u32> {
         // Without a BIOS, dispatch all IRQs through the cartridge's ARM handler.
         if self.bios.is_none() && width == 4 {
-            match addr {
-                0x18 => return Some(0xea00_0042), // b 0x128
-                0x128 => return Some(0xe92d_500f), // push {r0-r3,r12,lr}
-                0x12c => return Some(0xe3a0_0301), // mov r0,#0x04000000
-                0x130 => return Some(0xe28f_e000), // add lr,pc,#0
-                0x134 => return Some(0xe510_f004), // ldr pc,[r0,#-4]
-                0x138 => return Some(0xe8bd_500f),
-                0x13c => return Some(0xe25e_f004), // subs pc,lr,#4
-                _ => {}
+            let opcode = match addr {
+                0x18 => Some(0xea00_0042), // b 0x128
+                0x128 => Some(0xe92d_500f), // push {r0-r3,r12,lr}
+                0x12c => Some(0xe3a0_0301), // mov r0,#0x04000000
+                0x130 => Some(0xe28f_e000), // add lr,pc,#0
+                0x134 => Some(0xe510_f004), // ldr pc,[r0,#-4]
+                0x138 => Some(0xe8bd_500f),
+                0x13c => Some(0xe25e_f004), // subs pc,lr,#4
+                0x144 => Some(0xe55e_c002),
+                _ => None,
+            };
+            if let Some(word) = opcode {
+                self.bios_latch = word;
+                return opcode;
             }
         }
         let word = if width == 2 { self.fetch_thumb(addr).ok().map(u32::from) }
@@ -269,6 +275,7 @@ impl<'a> CpuBus<'a> {
 
     pub fn biosless_swi(&mut self, service: u8, cpu: &mut crate::Cpu) -> Result<bool, Fault> {
         let args = &mut cpu.regs;
+        self.bus.bios_latch = if service == 0 { 0xe129_f000 } else { 0xe3a0_2004 };
         match service {
             0 => {
                 let target = if self.bus.iwram[0x7ffa] == 0 { crate::ROM_START } else { crate::RAM_START };
@@ -292,6 +299,7 @@ impl<'a> CpuBus<'a> {
                 let wait = self.bus.bios_wait.unwrap_or(IntrWait {
                     mask: if service == 5 { 1 } else { args[1] as u16 },
                     irq_masked: cpu.irq_masked,
+                    saved_ip: args[12],
                 });
                 let mask = wait.mask;
                 let first = self.bus.bios_wait.is_none();
@@ -299,11 +307,13 @@ impl<'a> CpuBus<'a> {
                 let flags = self.read_half(0x0300_7ff8)?;
                 self.write_half(0x0300_7ff8, flags & !mask)?;
                 if flags & mask == 0 || (first && (service == 5 || args[0] != 0)) {
+                    args[12] = 0x0400_0000;
                     cpu.irq_masked = false;
                     self.bus.bios_wait = Some(wait);
                     self.bus.hw.set_power(0);
                     self.swi_target = Some(self.jump(self.pc));
                 } else {
+                    args[12] = wait.saved_ip;
                     cpu.irq_masked = wait.irq_masked;
                     self.bus.bios_wait = None;
                 }

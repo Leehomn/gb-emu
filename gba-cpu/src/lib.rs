@@ -1057,6 +1057,12 @@ impl Default for Cpu {
 impl Cpu {
     pub fn new() -> Self { Self::default() }
 
+    pub fn skip_bios(bus: &mut Bus) -> Self {
+        bus.hw.skip_boot_display();
+        bus.bios_latch = 0xe129_f000;
+        Self::new()
+    }
+
     pub fn from_reset() -> Self {
         let mut cpu = Self::new();
         cpu.regs[13] = 0;
@@ -1083,9 +1089,7 @@ impl Cpu {
         let pc = self.pc();
         let width = self.instruction_width();
         let pipeline = self.pipeline.filter(|pipe| pipe.pc == pc && pipe.width == width);
-        if !self.irq_masked && bus.hw.irq_pending()
-            && (bus.bios.is_some() || bus.read_word(0x0300_7ffc)? != 0)
-        {
+        if !self.irq_masked && bus.hw.irq_pending() {
             // 异常前还有一次取指。上一条指令访问数据后，这次取指失去顺序访问状态。
             let sequential = pipeline.is_none_or(|pipe| pipe.next_fetch_sequential);
             bus.clock_irq_fetch(pc.wrapping_add(2 * width), width, sequential)?;

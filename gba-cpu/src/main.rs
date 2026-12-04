@@ -74,7 +74,7 @@ fn run_rom(path: &str, budget: usize, output: &str) -> Result<(), String> {
     use std::io::Read;
     file.take(32 * 1024 * 1024 + 1).read_to_end(&mut rom).map_err(|e| e.to_string())?;
     let mut bus = Bus::from_rom(rom).map_err(|e| format!("{e:?}"))?;
-    let mut cpu = Cpu::new();
+    let mut cpu = Cpu::skip_bios(&mut bus);
     for _ in 0..budget {
         cpu.step(&mut bus).map_err(|e| format!("PC {:#010X}: {e:?}", cpu.pc()))?;
     }
@@ -136,7 +136,7 @@ fn run_frames(path: &str, frames: usize, output: &str, events: Vec<KeyEvent>) ->
     std::fs::File::open(path).and_then(|file| file.take(32 * 1024 * 1024 + 1).read_to_end(&mut rom))
         .map_err(|error| format!("{path}: {error}"))?;
     let mut bus = Bus::from_rom(rom).map_err(|error| format!("{error:?}"))?;
-    let mut cpu = Cpu::new();
+    let mut cpu = Cpu::skip_bios(&mut bus);
     let mut events = events.into_iter().peekable();
     let mut pressed = 0;
     for frame in 0..frames {

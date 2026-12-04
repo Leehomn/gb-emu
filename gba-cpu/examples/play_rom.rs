@@ -44,7 +44,7 @@ fn main() -> Result<(), String> {
         bus.load_bios(bytes).map_err(|e| format!("BIOS 加载失败：{e:?}"))?;
         Cpu::from_reset()
     } else {
-        Cpu::new()
+        Cpu::skip_bios(&mut bus)
     };
     let mut window = Window::new("GBA 原型 | Esc 退出", WIDTH, HEIGHT,
         WindowOptions { scale: Scale::X2, ..WindowOptions::default() }).map_err(|e| e.to_string())?;
