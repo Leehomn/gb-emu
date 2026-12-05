@@ -2,6 +2,8 @@ mod hardware;
 mod link;
 pub use link::{LinkCable, LinkPhase, LinkState, SioPeer};
 mod cpu_bus;
+#[cfg(any(test, feature = "iwram-write-log"))]
+pub use cpu_bus::{WriteRecord, WriteSource, WRITE_LOG_CAP};
 mod cartridge_save;
 mod rtc;
 mod audio;
@@ -44,7 +46,7 @@ fn vram_offset(addr: u32, display_mode: u16) -> Option<usize> {
     (display_mode < 3 || mirrored >= 0x14000).then_some(mirrored)
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Fault {
     Unsupported(u32),
     Unmapped(u32),
@@ -145,6 +147,8 @@ pub struct Bus {
     bios_latch: u32,
     gamepak_prefetch: cpu_bus::GamePakPrefetch,
     bios_wait: Option<cpu_bus::IntrWait>,
+    #[cfg(any(test, feature = "iwram-write-log"))]
+    write_log: Option<Box<cpu_bus::WriteLog>>,
     iwram: Box<[u8]>,
     cartridge_save: CartridgeSave,
     rtc: Option<rtc::Rtc>,
@@ -196,6 +200,8 @@ impl Bus {
             bios_latch: 0,
             bios_wait: None,
             gamepak_prefetch: cpu_bus::GamePakPrefetch::default(),
+            #[cfg(any(test, feature = "iwram-write-log"))]
+            write_log: None,
             iwram: vec![0; 32 * 1024].into_boxed_slice(),
             cartridge_save: CartridgeSave::from_rom(&rom),
             rtc: None,
@@ -385,6 +391,8 @@ impl Bus {
             _ => return false,
         };
         buffer[offset..offset + data.len()].copy_from_slice(data);
+        #[cfg(any(test, feature = "iwram-write-log"))]
+        if addr >> 24 == 3 { self.log_write(addr, data); }
         true
     }
 
@@ -439,7 +447,11 @@ impl Bus {
         }
         match addr {
             RAM_START..=0x02FF_FFFF => self.ram[(addr as usize) & (RAM_SIZE - 1)] = value,
-            0x0300_0000..=0x03FF_FFFF => self.iwram[(addr & 0x7FFF) as usize] = value,
+            0x0300_0000..=0x03FF_FFFF => {
+                self.iwram[(addr & 0x7FFF) as usize] = value;
+                #[cfg(any(test, feature = "iwram-write-log"))]
+                self.log_write(addr, &[value]);
+            }
             0x0E00_0000..=0x0FFF_FFFF => self.cartridge_save.write_byte(addr, value, self.hw.clock()),
             DISPLAY_CONTROL..=0x0400_0003 | BG_CONTROL_START..=0x0400_004D
                 | BLDCNT..=0x0400_0055 => {
@@ -1028,6 +1040,39 @@ impl Flags {
     }
 }
 
+pub const TRACE_CAP: usize = 64;
+
+/// CPU state on entry to step, together with its eventual result.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct TraceEntry {
+    pub pc: u32,
+    /// Instruction width in bytes, derived from the pre-step T bit.
+    pub width: u8,
+    /// Actual pipeline word (zero-extended in Thumb), absent if no opcode was issued.
+    pub instruction: Option<u32>,
+    pub cpsr: u32,
+    pub lr: u32,
+    pub sp: u32,
+    pub fault: Option<Fault>,
+}
+
+struct Trace {
+    // Keep the last window contiguous for the borrowed slice. Compact only on wrap.
+    entries: [TraceEntry; TRACE_CAP * 2],
+    end: usize,
+}
+
+impl Trace {
+    fn push(&mut self, entry: TraceEntry) {
+        if self.end == self.entries.len() {
+            self.entries.copy_within(TRACE_CAP.., 0);
+            self.end = TRACE_CAP;
+        }
+        self.entries[self.end] = entry;
+        self.end += 1;
+    }
+}
+
 pub struct Cpu {
     pub regs: [u32; 16],
     flags: Flags,
@@ -1039,6 +1084,7 @@ pub struct Cpu {
     fiq_high: [u32; 5],
     spsr: [u32; 6],
     pipeline: Option<Pipeline>,
+    trace: Option<Box<Trace>>,
 }
 
 impl Default for Cpu {
@@ -1050,7 +1096,7 @@ impl Default for Cpu {
         sp_lr[2][0] = 0x0300_7FA0;
         sp_lr[3][0] = 0x0300_7FE0;
         Self { regs, flags: Flags::default(), thumb: false, irq_masked: false,
-            fiq_masked: false, mode: 0x1F, sp_lr, fiq_high: [0; 5], spsr: [0; 6], pipeline: None }
+            fiq_masked: false, mode: 0x1F, sp_lr, fiq_high: [0; 5], spsr: [0; 6], trace: None, pipeline: None }
     }
 }
 
@@ -1076,7 +1122,48 @@ impl Cpu {
 
     pub fn pc(&self) -> u32 { self.regs[15] }
 
+    /// Start recording steps. Repeated calls preserve the current history.
+    pub fn enable_trace(&mut self) {
+        self.trace.get_or_insert_with(|| Box::new(Trace {
+            entries: [TraceEntry::default(); TRACE_CAP * 2],
+            end: 0,
+        }));
+    }
+
+    /// Up to TRACE_CAP most recent steps, oldest first.
+    pub fn last_trace(&self) -> &[TraceEntry] {
+        self.trace.as_ref().map_or(&[], |trace| {
+            &trace.entries[trace.end.saturating_sub(TRACE_CAP)..trace.end]
+        })
+    }
+
     pub fn step(&mut self, bus: &mut Bus) -> Result<(), Fault> {
+        #[cfg(any(test, feature = "iwram-write-log"))]
+        if let Some(log) = &mut bus.write_log { log.pc = Some(self.pc()); }
+        let result = if self.trace.is_none() {
+            self.step_inner(bus, None)
+        } else { self.step_traced(bus) };
+        #[cfg(any(test, feature = "iwram-write-log"))]
+        if let Some(log) = &mut bus.write_log {
+            log.pc = None;
+            log.source = WriteSource::Host;
+        }
+        result
+    }
+
+    fn step_traced(&mut self, bus: &mut Bus) -> Result<(), Fault> {
+        let mut entry = TraceEntry {
+            pc: self.pc(), width: self.instruction_width() as u8, cpsr: self.cpsr(),
+            lr: self.regs[14], sp: self.regs[13], ..TraceEntry::default()
+        };
+        let result = self.step_inner(bus, Some(&mut entry.instruction));
+        entry.fault = result.err();
+        self.trace.as_mut().unwrap().push(entry);
+        result
+    }
+
+    #[inline(always)]
+    fn step_inner(&mut self, bus: &mut Bus, instruction: Option<&mut Option<u32>>) -> Result<(), Fault> {
         if !matches!(bus.hw.power, hardware::PowerMode::Stop) && bus.dma_owns_bus() {
             return bus.advance(1);
         }
@@ -1102,6 +1189,13 @@ impl Cpu {
             None if pc == 0 && bus.bios.is_some() => bus.refill_pipeline(pc, width)?,
             None => bus.seed_pipeline(pc, width),
         };
+        if let Some(instruction) = instruction {
+            *instruction = pipeline.words[0];
+        }
+        #[cfg(any(test, feature = "iwram-write-log"))]
+        if let (Some(log), Some(opcode)) = (&mut bus.write_log, pipeline.words[0]) {
+            log.source = WriteSource::Cpu { opcode, thumb: self.thumb };
+        }
         let mut memory = CpuBus::new(bus, pc, width, pipeline.words[1]);
         let result = if let Some(word) = pipeline.words[0] {
             if self.thumb {
@@ -1161,7 +1255,7 @@ impl Cpu {
         })
     }
 
-    fn cpsr(&self) -> u32 {
+    pub fn cpsr(&self) -> u32 {
         (u32::from(self.flags.n) << 31) | (u32::from(self.flags.z) << 30)
             | (u32::from(self.flags.c) << 29) | (u32::from(self.flags.v) << 28)
             | (u32::from(self.irq_masked) << 7) | (u32::from(self.fiq_masked) << 6)

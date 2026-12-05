@@ -274,12 +274,16 @@ impl<'a> CpuBus<'a> {
     }
 
     pub fn biosless_swi(&mut self, service: u8, cpu: &mut crate::Cpu) -> Result<bool, Fault> {
+        #[cfg(any(test, feature = "iwram-write-log"))]
+        if let Some(log) = &mut self.bus.write_log { log.source = WriteSource::Swi(service); }
         let args = &mut cpu.regs;
         self.bus.bios_latch = if service == 0 { 0xe129_f000 } else { 0xe3a0_2004 };
         match service {
             0 => {
                 let target = if self.bus.iwram[0x7ffa] == 0 { crate::ROM_START } else { crate::RAM_START };
                 self.bus.iwram[0x7e00..].fill(0);
+                #[cfg(any(test, feature = "iwram-write-log"))]
+                self.bus.log_reset_bytes(0x7e00..0x8000);
                 self.bus.bios_wait = None;
                 cpu.apply_cpsr(0x1f);
                 cpu.regs[..13].fill(0);
@@ -307,12 +311,25 @@ impl<'a> CpuBus<'a> {
                 let flags = self.read_half(0x0300_7ff8)?;
                 self.write_half(0x0300_7ff8, flags & !mask)?;
                 if flags & mask == 0 || (first && (service == 5 || args[0] != 0)) {
+                    if first {
+                        let sp = args[13];
+                        // swiBase saves System LR, then dispatches with movne lr, pc.
+                        self.write_word(sp.wrapping_sub(8), args[2])?;
+                        self.write_word(sp.wrapping_sub(4), args[14])?;
+                        self.write_word(sp.wrapping_sub(20), args[2])?;
+                        self.write_word(sp.wrapping_sub(16), args[3])?;
+                        self.write_word(sp.wrapping_sub(12), 0x0000_00a4)?;
+                        args[13] = sp.wrapping_sub(20);
+                    }
                     args[12] = 0x0400_0000;
                     cpu.irq_masked = false;
                     self.bus.bios_wait = Some(wait);
                     self.bus.hw.set_power(0);
                     self.swi_target = Some(self.jump(self.pc));
                 } else {
+                    if !first {
+                        args[13] = args[13].wrapping_add(20);
+                    }
                     args[12] = wait.saved_ip;
                     cpu.irq_masked = wait.irq_masked;
                     self.bus.bios_wait = None;
@@ -387,6 +404,22 @@ impl<'a> CpuBus<'a> {
                 args[1] = dst;
             }
             0x11..=0x18 => self.bios_decompress(service, args)?,
+            0x1f => {
+                // Q0.32 pitch factors for keys 168..179, halved per octave below.
+                const PITCH: [u32; 12] = [
+                    0x80000000, 0x879c7c97, 0x8facd61e, 0x9837f052,
+                    0xa14517cc, 0xaadc0848, 0xb504f334, 0xbfc886bb,
+                    0xcb2ff52a, 0xd744fccb, 0xe411f03a, 0xf1a1bf39,
+                ];
+                let pitch = |key: u32| PITCH[(key % 12) as usize] >> (14 - key / 12);
+                let key = args[1] & 0xff;
+                let (key, fine) = if key > 178 { (178, 255) } else { (key, args[2] & 0xff) };
+                let base = pitch(key);
+                let delta = u64::from(pitch(key + 1) - base);
+                let factor = u64::from(base) + ((delta * u64::from(fine)) >> 8);
+                let freq = self.load_word(args[0].wrapping_add(4))?;
+                args[0] = ((u64::from(freq) * factor) >> 32) as u32;
+            }
             _ => return Ok(false),
         }
         Ok(true)
@@ -400,7 +433,11 @@ impl<'a> CpuBus<'a> {
         // then land at 0x114 (unused) and the low byte of SIODATA32.
         if mask & 32 == 0 { let _ = bus.write_byte(io + 0x120, 7); }
         if mask & 1 != 0 { bus.ram.fill(0); }
-        if mask & 2 != 0 { bus.iwram[..0x7e00].fill(0); }
+        if mask & 2 != 0 {
+            bus.iwram[..0x7e00].fill(0);
+            #[cfg(any(test, feature = "iwram-write-log"))]
+            bus.log_reset_bytes(0..0x7e00);
+        }
         if mask & 4 != 0 { bus.palette.fill(0); }
         if mask & 8 != 0 { bus.vram.fill(0); }
         if mask & 16 != 0 { bus.oam.fill(0); }
@@ -800,4 +837,187 @@ fn bios_atan2(x: i32, y: i32) -> u32 {
         (if y < 0 { 0xc000 } else { 0x4000 }) - bios_atan((x << 14) / y)
     };
     angle as u32 & 0xffff
+}
+
+#[cfg(any(test, feature = "iwram-write-log"))]
+pub use diagnostic::{WriteRecord, WriteSource, WRITE_LOG_CAP};
+#[cfg(any(test, feature = "iwram-write-log"))]
+pub(crate) use diagnostic::WriteLog;
+#[cfg(any(test, feature = "iwram-write-log"))]
+mod diagnostic {
+    use crate::Bus;
+
+    pub const WRITE_LOG_CAP: usize = 64;
+
+    #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+    pub enum WriteSource {
+        #[default]
+        Host,
+        /// The issued opcode distinguishes STR, STRH, STRB, STM, PUSH and SWP.
+        Cpu { opcode: u32, thumb: bool },
+        Dma(u8),
+        Swi(u8),
+    }
+
+    #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+    pub struct WriteRecord {
+        /// Current CPU step, including stalls. None for standalone bus operations.
+        pub pc: Option<u32>,
+        /// Effective bus address, preserving mirror bits.
+        pub addr: u32,
+        pub width: u8,
+        pub value: u32,
+        pub source: WriteSource,
+    }
+
+    impl WriteRecord {
+        /// Identify the instruction issuing a CPU write, including each beat of a block store.
+        pub fn store_mnemonic(&self) -> Option<&'static str> {
+            let WriteSource::Cpu { opcode, thumb } = self.source else { return None };
+            Some(match (thumb, opcode, self.width) {
+                (true, op, _) if op & 0xfe00 == 0xb400 => "PUSH",
+                (true, op, _) if op & 0xf800 == 0xc000 => "STMIA",
+                (false, op, _) if op & 0x0e00_0000 == 0x0800_0000 => "STM",
+                (false, op, 1) if op & 0x0fb0_0ff0 == 0x0100_0090 => "SWPB",
+                (false, op, _) if op & 0x0fb0_0ff0 == 0x0100_0090 => "SWP",
+                (_, _, 4) => "STR",
+                (_, _, 2) => "STRH",
+                (_, _, 1) => "STRB",
+                _ => return None,
+            })
+        }
+    }
+
+    pub(crate) struct WriteLog {
+        lo: u32,
+        hi: u32,
+        pub(crate) pc: Option<u32>,
+        pub(crate) source: WriteSource,
+        // As in the instruction trace, compact on wrap for a contiguous borrowed window.
+        entries: [WriteRecord; WRITE_LOG_CAP * 2],
+        end: usize,
+    }
+
+    impl Bus {
+        /// Watch writes overlapping an inclusive canonical IWRAM byte-address window.
+        pub fn enable_write_log(&mut self, addr_lo: u32, addr_hi: u32) {
+            self.write_log = Some(Box::new(WriteLog {
+                lo: addr_lo, hi: addr_hi, pc: None, source: WriteSource::Host,
+                entries: [WriteRecord::default(); WRITE_LOG_CAP * 2], end: 0,
+            }));
+        }
+
+        pub fn write_log(&self) -> &[WriteRecord] {
+            self.write_log.as_ref().map_or(&[], |log| {
+                &log.entries[log.end.saturating_sub(WRITE_LOG_CAP)..log.end]
+            })
+        }
+
+        pub fn clear_write_log(&mut self) {
+            if let Some(log) = &mut self.write_log { log.end = 0; }
+        }
+
+        pub fn disable_write_log(&mut self) {
+            self.write_log = None;
+        }
+
+        pub(crate) fn log_write(&mut self, addr: u32, bytes: &[u8]) {
+            let Some(log) = &mut self.write_log else { return };
+            let start = 0x0300_0000 | (addr & 0x7fff);
+            let width = bytes.len() as u8;
+            if log.lo > log.hi || start > log.hi || start + u32::from(width) <= log.lo { return; }
+            let mut value = [0; 4];
+            value[..bytes.len()].copy_from_slice(bytes);
+            if log.end == log.entries.len() {
+                log.entries.copy_within(WRITE_LOG_CAP.., 0);
+                log.end = WRITE_LOG_CAP;
+            }
+            log.entries[log.end] = WriteRecord {
+                pc: log.pc, addr, width, value: u32::from_le_bytes(value), source: log.source,
+            };
+            log.end += 1;
+        }
+
+        pub(super) fn log_reset_bytes(&mut self, offsets: std::ops::Range<u32>) {
+            if self.write_log.is_some() {
+                for offset in offsets { self.log_write(0x0300_0000 + offset, &[0]); }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod write_log_tests {
+    use crate::{Bus, Cpu, Fault, RAM_START, ROM_START, WRITE_LOG_CAP, WriteRecord, WriteSource};
+
+    const DST: u32 = 0x0300_0100;
+
+    #[test]
+    fn records_cpu_stores_and_filters_on_physical_bytes() {
+        let opcodes = [0xe5801000, 0xe1c010b0, 0xe5c01001]; // STR, STRH, STRB
+        let mut bus = Bus::new(&opcodes);
+        let mut cpu = Cpu::new();
+        cpu.regs[0] = DST + 0x8000;
+        cpu.regs[1] = 0x12345678;
+        bus.enable_write_log(DST + 1, DST + 1);
+        bus.write_byte(DST, 0).unwrap();
+        bus.write_byte(RAM_START + 1, 0).unwrap();
+        for (i, opcode) in opcodes.into_iter().enumerate() {
+            cpu.step(&mut bus).unwrap();
+            let (offset, width, value) = [(0, 4, 0x12345678), (0, 2, 0x5678), (1, 1, 0x78)][i];
+            assert_eq!(bus.write_log()[i].store_mnemonic(), Some(["STR", "STRH", "STRB"][i]));
+            assert_eq!(bus.write_log()[i], WriteRecord {
+                pc: Some(ROM_START + i as u32 * 4), addr: cpu.regs[0] + offset, width, value,
+                source: WriteSource::Cpu { opcode, thumb: false },
+            });
+        }
+        assert_eq!(bus.write_log().len(), 3);
+    }
+
+    #[test]
+    fn keeps_latest_window_in_order_across_multiple_wraps() {
+        let mut bus = Bus::new(&[]);
+        bus.enable_write_log(DST, DST);
+        for i in 0..(WRITE_LOG_CAP * 4 + 7) as u32 {
+            bus.write_word(DST, i).unwrap();
+            let history = bus.write_log();
+            let start = (i + 1).saturating_sub(WRITE_LOG_CAP as u32);
+            assert!(history.iter().map(|r| r.value).eq(start..=i));
+        }
+        bus.clear_write_log();
+        assert!(bus.write_log().is_empty());
+        bus.write_half(DST, 7).unwrap();
+        assert_eq!(bus.write_log()[0].source, WriteSource::Host);
+    }
+
+    #[test]
+    fn disabled_preserves_writes_and_faults() {
+        let mut bus = Bus::new(&[]);
+        for i in 0..2 {
+            bus.write_word(DST, i).unwrap();
+            assert_eq!(bus.read_word(DST), Ok(i));
+            assert_eq!(bus.write_word(DST + 1, i), Err(Fault::Unaligned(DST + 1)));
+            assert!(bus.write_log().is_empty());
+            bus.enable_write_log(DST, DST);
+            bus.disable_write_log();
+        }
+    }
+
+    #[test]
+    fn distinguishes_swi_copy_and_dma() {
+        let mut bus = Bus::new(&[0xef0b0000]);
+        let mut cpu = Cpu::new();
+        cpu.regs[..3].copy_from_slice(&[RAM_START, DST, 1]);
+        bus.write_word(RAM_START, 0x12345678).unwrap();
+        bus.enable_write_log(DST, DST);
+        cpu.step(&mut bus).unwrap();
+        bus.write_word(0x0400_00d4, RAM_START).unwrap();
+        bus.write_word(0x0400_00d8, DST).unwrap();
+        bus.write_word(0x0400_00dc, 0x8400_0001).unwrap();
+        bus.advance(32).unwrap();
+        assert_eq!(bus.write_log(), &[
+            WriteRecord { pc: Some(ROM_START), addr: DST, width: 2, value: 0x5678, source: WriteSource::Swi(11) },
+            WriteRecord { pc: None, addr: DST, width: 4, value: 0x12345678, source: WriteSource::Dma(3) },
+        ]);
+    }
 }

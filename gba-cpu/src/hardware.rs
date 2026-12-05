@@ -1076,6 +1076,8 @@ impl Bus {
                         true
                     } else { false }
                 } else { false };
+                #[cfg(any(test, feature = "iwram-write-log"))]
+                let previous = self.write_log.as_mut().map(|log| std::mem::replace(&mut log.source, crate::WriteSource::Dma(channel as u8)));
                 let result = if channel == 3 && (0x0E00_0000..0x1000_0000).contains(&dest)
                     && matches!(self.cartridge_save, crate::CartridgeSave::Sram(_))
                 {
@@ -1084,6 +1086,8 @@ impl Bus {
                 } else if eeprom || dest >= 0x0E00_0000 { Ok(()) }
                     else if width == 4 { self.write_word(dest, value) }
                     else { self.write_half(dest, (value >> ((dest & 2) * 8)) as u16) };
+                #[cfg(any(test, feature = "iwram-write-log"))]
+                if let (Some(log), Some(source)) = (&mut self.write_log, previous) { log.source = source; }
                 match result {
                     Ok(()) | Err(Fault::Unmapped(_) | Fault::ReadOnly(_)) => {}
                     Err(fault) => return Err(fault),
