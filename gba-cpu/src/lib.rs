@@ -1628,7 +1628,7 @@ impl Cpu {
         let rd = usize::from((word >> 8) & 7);
         let value = u32::from(word & 255);
         match word {
-            _ if word & 0xFF87 == 0x4700 => {
+            _ if word & 0xFF80 == 0x4700 => {
                 let source = usize::from((word >> 3) & 15);
                 // Thumb 读取 PC 时看到的是当前指令地址加 4。
                 let target = if source == 15 { pc.wrapping_add(4) } else { self.regs[source] };

@@ -99,3 +99,29 @@ fn arm_pc_relative_add_uses_instruction_address_plus_eight() {
     cpu.step(&mut bus).unwrap();
     assert_eq!(cpu.regs[0], ROM_START + 17);
 }
+
+#[test]
+fn thumb_bx_ignores_the_unused_rd_field() {
+    let mut bus = Bus::new(&[
+        0xE12F_FF10, // ARM BX r0
+        0x0000_470A, // Thumb BX r1, Rd = 2
+        0x0000_2001, // Thumb MOV r0, #1
+    ]);
+    let mut cpu = Cpu::new();
+    cpu.regs[0] = ROM_START + 5;
+    cpu.regs[1] = ROM_START + 9;
+    cpu.step(&mut bus).unwrap();
+    cpu.step(&mut bus).unwrap();
+    assert_eq!(cpu.pc(), ROM_START + 8);
+    cpu.step(&mut bus).unwrap();
+    assert_eq!(cpu.regs[0], 1);
+}
+
+#[test]
+fn thumb_blx_slot_still_reports_unsupported() {
+    let mut bus = Bus::new(&[0xE12F_FF10, 0x0000_478A]);
+    let mut cpu = Cpu::new();
+    cpu.regs[0] = ROM_START + 5;
+    cpu.step(&mut bus).unwrap();
+    assert_eq!(cpu.step(&mut bus), Err(gba_cpu::Fault::Unsupported(0x478A)));
+}
