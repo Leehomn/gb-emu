@@ -1369,7 +1369,8 @@ impl Cpu {
 
     fn step_arm(&mut self, bus: &mut CpuBus<'_>, pc: u32, word: u32) -> Result<u32, Fault> {
         let cond = word >> 28;
-        if cond == 15 { return Err(Fault::Unsupported(word)); }
+        // ARM7TDMI：按 mGBA 的 conditionLut[15]，NV 恒假。
+        // allows() 会走下方的条件跳过路径，只将 PC 前进 4 字节。
         if !self.flags.allows(cond) { return Ok(pc.wrapping_add(4)); }
         if word & 0x0F00_0000 == 0x0F00_0000 {
             if bus.has_bios() {

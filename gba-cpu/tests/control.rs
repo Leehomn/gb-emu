@@ -125,3 +125,33 @@ fn thumb_blx_slot_still_reports_unsupported() {
     cpu.step(&mut bus).unwrap();
     assert_eq!(cpu.step(&mut bus), Err(gba_cpu::Fault::Unsupported(0x478A)));
 }
+
+#[test]
+fn arm_nv_condition_is_skipped_and_does_not_write() {
+    let mut bus = Bus::new(&[0xF3A0_0001, 0xE3A0_1007]);
+    let mut cpu = Cpu::new();
+    assert_eq!(cpu.step(&mut bus), Ok(()));
+    assert_eq!(cpu.regs[0], 0);
+    assert_eq!(cpu.pc(), ROM_START + 4);
+    cpu.step(&mut bus).unwrap();
+    assert_eq!(cpu.regs[1], 7);
+}
+
+#[test]
+fn arm_padding_ffffffff_falls_through_to_the_next_instruction() {
+    let mut bus = Bus::new(&[0xFFFF_FFFF, 0xE3A0_2005]);
+    let mut cpu = Cpu::new();
+    let sp = cpu.regs[13];
+    let cpsr = cpu.cpsr();
+    assert_eq!(cpu.step(&mut bus), Ok(()));
+    assert_eq!(cpu.pc(), ROM_START + 4);
+    cpu.step(&mut bus).unwrap();
+    assert_eq!(cpu.regs[2], 5);
+    assert_eq!(cpu.regs[13], sp);
+    assert_eq!(cpu.cpsr(), cpsr);
+
+    let mut bus = Bus::new(&[0xEA00_0000]);
+    let mut cpu = Cpu::new();
+    cpu.step(&mut bus).unwrap();
+    assert_eq!(cpu.pc(), ROM_START + 8);
+}

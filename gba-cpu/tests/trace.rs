@@ -1,7 +1,9 @@
 use gba_cpu::{Bus, Cpu, Fault, ROM_START, TRACE_CAP};
 
 const NOP: u32 = 0xe1a00000;
-const BAD: u32 = 0xffffffff;
+// cond=NV 已按「条件恒假」跳过，0xFFFFFFFF 不再是未支持指令。
+// LDMIA r15!（Rn = PC）在 ARM7TDMI 上是不可预测编码，仍是稳定的 Unsupported 样本。
+const BAD: u32 = 0xe81f_0000;
 
 #[test]
 fn disabled_keeps_no_history() {
