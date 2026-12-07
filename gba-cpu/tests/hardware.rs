@@ -524,3 +524,27 @@ fn higher_priority_dma_interrupts_a_transfer_between_words() {
     assert_eq!(bus.read_word(0x0600_0004), Ok(0x4444_3333));
     assert_eq!(bus.read_half(0x0400_0202), Ok((1 << 8) | (1 << 11)));
 }
+
+#[test]
+fn byte_write_reaches_every_io_register_through_its_halfword() {
+    // 真机允许对任意 I/O 寄存器做字节写（mGBA GBAIOWrite8 的 default 分支读改写整个半字）。
+    // 双截龙用 Thumb STRB 打开 DISPSTAT 的 VBlank IRQ，字节写若被丢弃就会永远等不到中断。
+    let mut bus = Bus::new(&[]);
+
+    // DISPSTAT 的 VBlank IRQ 使能位在低字节的 bit3。
+    bus.write_byte(0x0400_0004, 0x08).unwrap();
+    assert_eq!(bus.read_half(0x0400_0004).unwrap() & 0x08, 0x08);
+
+    // VCOUNT 是只读，字节写静默丢弃但不报错。
+    let vcount = bus.read_half(0x0400_0006).unwrap();
+    bus.write_byte(0x0400_0006, 0x42).unwrap();
+    assert_eq!(bus.read_half(0x0400_0006).unwrap(), vcount);
+
+    // IE 是 16 位寄存器，两个字节分别落在低/高半字。
+    bus.write_byte(0x0400_0200, 0x01).unwrap();
+    bus.write_byte(0x0400_0201, 0x02).unwrap();
+    assert_eq!(bus.read_half(0x0400_0200).unwrap(), 0x0201);
+
+    // 未实现的 I/O 地址仍报 Unmapped，不会被字节写静默吞掉。
+    assert!(bus.write_byte(0x0400_03FE, 0).is_err());
+}

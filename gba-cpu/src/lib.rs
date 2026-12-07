@@ -492,6 +492,15 @@ impl Bus {
                 let old = if half == 0x0400_0134 { self.hw.rcnt } else { self.io_read(half).unwrap_or(0) };
                 self.io_write(half, (old & !(0xFF << shift)) | (u16::from(value) << shift));
             }
+            // 真机允许对任意 I/O 寄存器做字节写。按 mGBA GBAIOWrite8 的 default 分支
+            // （src/gba/io.c:668-672）读改写整个半字，保留同半字的另一字节。
+            // 可读但不可写的寄存器（如 VCOUNT）字节写被静默丢弃；完全未实现的地址仍报 Unmapped。
+            0x0400_0000..=0x0400_03FF => {
+                let half = addr & !1;
+                let Some(old) = self.io_read(half) else { return Err(Fault::Unmapped(addr)); };
+                let shift = (addr & 1) * 8;
+                self.io_write(half, (old & !(0xFF << shift)) | (u16::from(value) << shift));
+            }
             _ => return Err(Fault::Unmapped(addr)),
         }
         Ok(())
