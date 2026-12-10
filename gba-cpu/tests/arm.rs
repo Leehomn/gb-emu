@@ -30,6 +30,8 @@ fn unsupported_instruction_leaves_pc_unchanged() {
 fn bus_rejects_unaligned_and_out_of_range_words() {
     let mut bus = Bus::new(&[0xE0802001]);
     assert_eq!(bus.read_word(ROM_START), Ok(0xE0802001));
+    // 普通卡带 ROM 越界返回 Unmapped（不是 mGBA 的 open bus）；只有 VFame 检测命中的
+    // 山寨卡带才走地址图案兜底，见 gba-cpu/src/vfame.rs。
     assert_eq!(bus.read_word(ROM_START + 4), Err(Fault::Unmapped(ROM_START + 4)));
     assert_eq!(bus.read_word(RAM_START + 1), Err(Fault::Unaligned(RAM_START + 1)));
     assert_eq!(bus.write_word(ROM_START, 0), Err(Fault::ReadOnly(ROM_START)));

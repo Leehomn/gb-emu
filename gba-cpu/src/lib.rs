@@ -6,6 +6,7 @@ mod cpu_bus;
 pub use cpu_bus::{WriteRecord, WriteSource, WRITE_LOG_CAP};
 mod cartridge_save;
 mod rtc;
+mod vfame;
 mod audio;
 use std::ops::Range;
 use cartridge_save::{CartridgeSave, Eeprom};
@@ -129,6 +130,8 @@ impl ScanlinePixel {
 pub struct Bus {
     ram: Box<[u8]>,
     rom: Vec<u8>,
+    vfame: Option<vfame::VfameType>,
+    vfame_sram: Option<vfame::Sram>,
     vram: Box<[u8]>,
     display_control: u16,
     green_swap: u16,
@@ -180,6 +183,8 @@ impl Bus {
         if rom.len() > ROM_SIZE as usize {
             return Err(Fault::RomTooLarge(rom.len()));
         }
+        let vfame = vfame::detect(&rom);
+        let vfame_sram = vfame.map(vfame::Sram::new);
         Ok(Self {
             ram: vec![0; RAM_SIZE].into_boxed_slice(),
             vram: vec![0; VRAM_SIZE].into_boxed_slice(),
@@ -210,6 +215,8 @@ impl Bus {
             scanout: vec![0; WIDTH * HEIGHT * 3].into_boxed_slice(),
             pending_line: [0; WIDTH * 3],
             drawn_columns: 0,
+            vfame,
+            vfame_sram,
             rom,
         })
     }
@@ -243,6 +250,18 @@ impl Bus {
         bytes.ok_or(Fault::Unmapped(addr))
     }
 
+    fn rom_out_of_bounds(&self, addr: u32, len: usize) -> bool {
+        self.vfame.is_some()
+            && (ROM_START..0x0E00_0000).contains(&addr)
+            && ((addr - ROM_START) & (ROM_SIZE - 1)) as usize + len > self.rom.len()
+    }
+
+    /// VFame 卡带的 ROM 段越界时返回地址图案。
+    fn read_rom_out_of_bounds(&self, addr: u32, len: usize) -> [u8; 4] {
+        debug_assert!(self.vfame.is_some(), "只有 VFame 卡带才会走越界兜底");
+        vfame::pattern_value(addr, len as u32 * 8).to_le_bytes()
+    }
+
     pub fn read_word(&self, addr: u32) -> Result<u32, Fault> {
         if addr & 3 != 0 {
             return Err(Fault::Unaligned(addr));
@@ -253,12 +272,19 @@ impl Bus {
             if low.is_none() && high.is_none() { return Err(Fault::Unmapped(addr)); }
             return Ok(u32::from(low.unwrap_or(0)) | u32::from(high.unwrap_or(0)) << 16);
         }
+        if self.rom_out_of_bounds(addr, 4) {
+            return Ok(u32::from_le_bytes(self.read_rom_out_of_bounds(addr, 4)));
+        }
         Ok(u32::from_le_bytes(self.read_bytes(addr, 4)?.try_into().unwrap()))
     }
 
     fn fetch_thumb(&self, addr: u32) -> Result<u16, Fault> {
         if addr & 1 != 0 {
             return Err(Fault::Unaligned(addr));
+        }
+        if self.rom_out_of_bounds(addr, 2) {
+            let [lo, hi, ..] = self.read_rom_out_of_bounds(addr, 2);
+            return Ok(u16::from_le_bytes([lo, hi]));
         }
         Ok(u16::from_le_bytes(self.read_bytes(addr, 2)?.try_into().unwrap()))
     }
@@ -405,6 +431,10 @@ impl Bus {
                 return Ok(eeprom.ready(self.hw.clock()));
             }
         }
+        if self.rom_out_of_bounds(addr, 2) {
+            let [lo, hi, ..] = self.read_rom_out_of_bounds(addr, 2);
+            return Ok(u16::from_le_bytes([lo, hi]));
+        }
         self.fetch_thumb(addr)
     }
 
@@ -429,7 +459,13 @@ impl Bus {
             return Ok(if addr & 1 == 0 { value } else { 0 });
         }
         if (0x0E00_0000..0x1000_0000).contains(&addr) {
+            if let Some(sram) = &self.vfame_sram {
+                return Ok(sram.read(addr as u16));
+            }
             return Ok(self.cartridge_save.read_byte(addr, self.hw.clock()));
+        }
+        if self.rom_out_of_bounds(addr, 1) {
+            return Ok(self.read_rom_out_of_bounds(addr, 1)[0]);
         }
         if addr == 0x0400_012B && self.hw.uart() { return Ok(0); }
         if let Some(value) = self.io_read(addr & !1) {
@@ -452,7 +488,13 @@ impl Bus {
                 #[cfg(any(test, feature = "iwram-write-log"))]
                 self.log_write(addr, &[value]);
             }
-            0x0E00_0000..=0x0FFF_FFFF => self.cartridge_save.write_byte(addr, value, self.hw.clock()),
+            0x0E00_0000..=0x0FFF_FFFF => {
+                if let Some(sram) = &mut self.vfame_sram {
+                    sram.write(addr as u16, value);
+                } else {
+                    self.cartridge_save.write_byte(addr, value, self.hw.clock());
+                }
+            }
             DISPLAY_CONTROL..=0x0400_0003 | BG_CONTROL_START..=0x0400_004D
                 | BLDCNT..=0x0400_0055 => {
                 let half = addr & !1;
@@ -513,7 +555,10 @@ impl Bus {
     }
 
     /// 导出卡带存档芯片的原始数据。
-    pub fn save_data(&self) -> &[u8] { self.cartridge_save.data() }
+    pub fn save_data(&self) -> &[u8] {
+        if let Some(sram) = &self.vfame_sram { return sram.data(); }
+        self.cartridge_save.data()
+    }
 
     pub fn enable_rtc(&mut self, unix_seconds: u64) {
         self.rtc.get_or_insert_with(|| rtc::Rtc::new(unix_seconds));
@@ -533,6 +578,9 @@ impl Bus {
 
     /// 恢复与卡带存档芯片大小匹配的原始数据。
     pub fn restore_save(&mut self, data: &[u8]) -> Result<(), Fault> {
+        if let Some(sram) = &mut self.vfame_sram {
+            return sram.restore(data).map_err(|()| Fault::InvalidSaveSize(data.len()));
+        }
         self.cartridge_save.restore(data)
     }
 
