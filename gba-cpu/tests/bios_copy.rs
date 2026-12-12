@@ -1,4 +1,4 @@
-use gba_cpu::{Bus, Cpu, Fault, ROM_START};
+use gba_cpu::{Bus, Cpu, ROM_START};
 
 const SRC: u32 = 0x0200_0100;
 const DST: u32 = 0x0300_0100;
@@ -125,10 +125,13 @@ fn bios_source_rejected() {
 }
 
 #[test]
-fn unknown_thumb_swi_still_faults() {
+fn thumb_swi_0d_returns_bios_checksum() {
     let mut bus = Bus::new(&[0xE12F_FF13, 0xDF0D]);
     let mut cpu = Cpu::new();
     cpu.regs[3] = ROM_START + 5;
     cpu.step(&mut bus).unwrap();
-    assert_eq!(cpu.step(&mut bus), Err(Fault::Unsupported(0xDF0D)));
+    cpu.step(&mut bus).unwrap();
+    assert_eq!(cpu.regs[0], 0xBAAE_187F);
+    assert_eq!(cpu.regs[1], 1);
+    assert_eq!(cpu.regs[3], 0x4000);
 }

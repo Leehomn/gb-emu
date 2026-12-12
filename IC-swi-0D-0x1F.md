@@ -22,11 +22,11 @@ GBATEK 给出了波形头频率与采样率、原始键号之间的指数关系�
 
 ## 0x0D 的结论
 
-采用 **(c) 保留 Unsupported**。零售 BIOS 逐字累加自身 16 KiB 内容。mGBA 的无 BIOS 分支直接返回零售 GBA 的已知值 `0xBAAE187F`，并设置 `r1 = 1`、`r3 = 0x4000`。其头文件还列出 DS 和调试 BIOS 的不同校验和，选择常量也就选择了模拟的 BIOS 版本。[mGBA 分派代码](https://github.com/mgba-emu/mgba/blob/master/src/gba/bios.c) · [mGBA 校验和定义](https://github.com/mgba-emu/mgba/blob/master/include/mgba/internal/gba/bios.h)
+采用 **(a) 实现 GetBiosChecksum，返回零售校验和 `0xBAAE187F`**。零售 BIOS 逐字累加自身 16 KiB 内容。mGBA 的无 BIOS 分支直接返回零售 GBA 的已知值 `0xBAAE187F`，并设置 `r1 = 1`、`r3 = 0x4000`。其头文件还列出 DS 和调试 BIOS 的不同校验和，选择常量也就选择了模拟的 BIOS 版本。[mGBA 分派代码](https://github.com/mgba-emu/mgba/blob/master/src/gba/bios.c) · [mGBA 校验和定义](https://github.com/mgba-emu/mgba/blob/master/include/mgba/internal/gba/bios.h)
 
 NanoBoyAdvance 要求提供 BIOS 文件，可以使用真机 BIOS 或替代 BIOS。加载器在文件缺失时返回 CannotFindFile，检查长度为 0x4000 后才交给模拟核心。它通过所加载的 BIOS 执行服务，没有可借用的无 BIOS 校验和返回值。[NanoBoyAdvance 使用说明](https://github.com/nba-emu/NanoBoyAdvance#readme) · [BIOS 加载器](https://github.com/nba-emu/NanoBoyAdvance/blob/master/src/platform/core/src/loader/bios.cc)
 
-本仓库的 bios_copy 测试 unknown_thumb_swi_still_faults 明确要求 Thumb 指令 0xDF0D 返回 Unsupported。无 BIOS 模式缺少可求和的映像，也没有指定要模拟某个 BIOS 版本。保留该行为符合现有契约。选择返回 0 同样缺少依据。
+`bios_copy` 测试 `thumb_swi_0d_returns_bios_checksum` 验证 Thumb 指令 `0xDF0D` 返回零售 BIOS 校验和，并检查 `r1` 和 `r3` 的值。
 
 ## 测试
 

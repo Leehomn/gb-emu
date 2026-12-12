@@ -356,6 +356,11 @@ impl<'a> CpuBus<'a> {
             8 => args[0] = args[0].isqrt(),
             9 => args[0] = bios_atan(args[0] as i16 as i32) as u32,
             10 => args[0] = bios_atan2(args[0] as i16 as i32, args[1] as i16 as i32),
+            0x0D => {
+                args[0] = 0xBAAE_187F;
+                args[1] = 1;
+                args[3] = 0x4000;
+            }
             14 | 15 => self.affine_set(service == 14, args)?,
             16 => self.bit_unpack(args)?,
             0x0B | 0x0C => {
