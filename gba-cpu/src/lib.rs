@@ -1444,20 +1444,19 @@ impl Cpu {
         let saved = word & (1 << 22) != 0;
         let bank = Self::bank(self.mode).unwrap();
         if word & 0x0FBF_0FFF == 0x010F_0000 && rd != 15 {
-            if saved && bank == 0 { return Err(Fault::Unsupported(word)); }
             self.regs[rd] = if saved { self.spsr[bank] } else { self.cpsr() };
             return Ok(pc.wrapping_add(4));
         }
-        if word & 0x0FB0_FFF0 == 0x0120_F000 || word & 0x0FB0_F000 == 0x0320_F000 {
+        if word & 0x0FB0_00F0 == 0x0120_0000 || word & 0x0FB0_0000 == 0x0320_0000 {
             let immediate = word & (1 << 25) != 0;
-            if (saved && bank == 0) || (!immediate && rm == 15) {
+            if !immediate && rm == 15 {
                 return Err(Fault::Unsupported(word));
             }
             let value = if immediate { (word & 255).rotate_right(((word >> 8) & 15) * 2) }
                 else { self.regs[rm] };
             let fields = (word >> 16) & 15;
             let mut mask = if fields & 8 != 0 { 0xF000_0000 } else { 0 };
-            if fields & 1 != 0 && self.mode != 0x10 {
+            if fields & 1 != 0 && (saved || self.mode != 0x10) {
                 mask |= if saved { 0xFF } else { 0xDF };
             }
             if saved {

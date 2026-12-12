@@ -336,6 +336,30 @@ fn arm_pipeline_keeps_prefetched_opcode_until_branch_refill() {
 }
 
 #[test]
+fn msr_spsr_ignores_reserved_bits_15_12() {
+    for (mode, expected_cpsr_control) in [(0x1F, 0xD3), (0x10, 0x10)] {
+        let mut bus = Bus::new(&[
+            0xE321_0000 | mode, // MSR CPSR_c,#mode，保留位为 0000。
+            0xE3A0_00D3,        // MOV r0,#0xD3。
+            0xE16F_0000,        // MSR SPSR_fcxs,r0，保留位为 0000。
+            0xE14F_1000,        // MRS r1,SPSR。
+            0xE121_F000,        // MSR CPSR_c,r0。
+        ]);
+        let mut cpu = Cpu::new();
+        cpu.step(&mut bus).unwrap();
+        assert_eq!(cpu.cpsr() & 0x1F, mode);
+
+        cpu.step(&mut bus).unwrap();
+        cpu.step(&mut bus).unwrap();
+        cpu.step(&mut bus).unwrap();
+        assert_eq!(cpu.regs[1] & 0xFF, 0xD3, "模式 {mode:#04X} 的 SPSR 控制字段");
+
+        cpu.step(&mut bus).unwrap();
+        assert_eq!(cpu.cpsr() & 0xFF, expected_cpsr_control, "模式 {mode:#04X} 的 CPSR 控制字段");
+    }
+}
+
+#[test]
 fn multiply_long_exposes_arm7_hardware_carry() {
     for (instruction, a, b, flags) in [
         (0xE0D1_0392, 0, 0x8000_0000, 6), // SMULLS：零结果，Z 和 C 同时置位。
