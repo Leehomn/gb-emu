@@ -16,7 +16,7 @@ fn boot(code: &[u32]) -> (Cpu, Bus) {
 
 #[test]
 fn arm_swi_uses_vector_supervisor_stack_and_protected_prefetch() {
-    let (mut cpu, mut bus) = boot(&[0xe591_2000, 0xef08_0000, 0xe591_3000]);
+    let (mut cpu, mut bus) = boot(&[0xe591_2000, 0xef08_0000, 0xe591_3000, 0xe594_3000]);
     cpu.step(&mut bus).unwrap();
     assert_eq!(cpu.regs[2], 0xe129_f000);
     cpu.regs[0] = 81;
@@ -28,6 +28,11 @@ fn arm_swi_uses_vector_supervisor_stack_and_protected_prefetch() {
     assert_eq!(cpu.pc(), 0x100);
     cpu.step(&mut bus).unwrap();
     assert_eq!((cpu.pc(), cpu.regs[0], cpu.regs[13]), (ROM_START + 8, 9, 0x0300_7f00));
+    // Sqrt(81) 还会把 9 写入 r1、r3。先保留原指令验证非对齐读取，再用 r4 读对齐的锁存字。
+    assert_eq!((cpu.regs[1], cpu.regs[3]), (9, 9));
+    cpu.regs[4] = 0;
+    cpu.step(&mut bus).unwrap();
+    assert_eq!(cpu.regs[3], 0xe3a0_2004u32.rotate_right(8));
     cpu.step(&mut bus).unwrap();
     assert_eq!(cpu.regs[3], 0xe3a0_2004);
 }

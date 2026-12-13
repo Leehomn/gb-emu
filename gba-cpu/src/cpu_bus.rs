@@ -268,6 +268,20 @@ impl<'a> CpuBus<'a> {
     pub fn biosless_swi(&mut self, service: u8, cpu: &mut crate::Cpu) -> Result<bool, Fault> {
         #[cfg(any(test, feature = "iwram-write-log"))]
         if let Some(log) = &mut self.bus.write_log { log.source = WriteSource::Swi(service); }
+        // 直启路径省略了 ARM 向量和分派跳转。补两次流水线重填及取指，
+        // 连同调用处的服务号读取，共用实际 WAITCNT 和返回地址的取指开销。
+        // 内置镜像已经执行过这几步。
+        let timed = matches!(service, 6..=9 | 0x0c);
+        if timed {
+            if !self.uses_builtin_bios() {
+                self.fetch(true)?;
+                self.bus.gamepak_prefetch = GamePakPrefetch::default();
+                self.bus.advance(6)?;
+                self.read_byte(self.pc.wrapping_add(self.width - 2))?;
+                self.jumped = true;
+            }
+            self.idle(SWI_ENTER)?;
+        }
         let args = &mut cpu.regs;
         self.bus.bios_latch = if service == 0 { 0xe129_f000 } else { 0xe3a0_2004 };
         match service {
@@ -343,11 +357,13 @@ impl<'a> CpuBus<'a> {
                     args[0] = q as u32;
                     args[1] = r as u32;
                     args[3] = q.unsigned_abs();
+                    let cycles = division_cycles(numerator.unsigned_abs(), divisor.unsigned_abs());
+                    self.idle(cycles + if service == 7 { 3 } else { 0 })?;
                 }
             }
-            8 => args[0] = args[0].isqrt(),
-            9 => args[0] = bios_atan(args[0] as i16 as i32) as u32,
-            10 => args[0] = bios_atan2(args[0] as i16 as i32, args[1] as i16 as i32),
+            8 => self.idle(bios_sqrt(args))?,
+            9 => self.idle(bios_atan(args[0] as i32, args))?,
+            10 => bios_atan2(args),
             0x0D => {
                 args[0] = 0xBAAE_187F;
                 args[1] = 1;
@@ -366,24 +382,38 @@ impl<'a> CpuBus<'a> {
                 if count == 0 || src & 0x0e00_0000 == 0
                     || src.wrapping_add(count * width) & 0x0e00_0000 == 0
                 {
+                    if fast {
+                        let reject = if count == 0 { 37 } else { 39 };
+                        self.idle(reject + SWI_LEAVE)?;
+                    }
                     return Ok(true);
                 }
                 if fast {
                     // GBATEK「BIOS Memory Copy / CpuFastSet」：整块先读后写；填充只做一次 LDR。
                     let mut block = [0; 8];
-                    if fill { block.fill(self.load_word(src)?); }
+                    // 保存工作寄存器并计算范围。填充分支只读一次源字。
+                    self.idle(if fill { 27 } else { 29 })?;
+                    if fill {
+                        block.fill(self.load_word(src)?);
+                        self.idle(9)?;
+                    }
                     for _ in 0..count.div_ceil(8) {
+                        self.idle(1)?;
                         if !fill {
                             for slot in &mut block {
                                 *slot = self.read_word(src)?;
                                 src = src.wrapping_add(4);
                             }
                         }
+                        // 访存等待由读写本身计入，此处补加载内部周期和指令取指。
+                        self.idle(if fill { 1 } else { 3 })?;
                         for value in block {
                             self.write_word(dst, value)?;
                             dst = dst.wrapping_add(4);
                         }
+                        self.idle(3)?;
                     }
+                    self.idle(if fill { 19 } else { 17 })?;
                 } else {
                     // GBATEK「BIOS Memory Copy / CpuSet」：字走 LDM/STM，半字走 LDRH/STRH。
                     let mut value = 0;
@@ -419,6 +449,7 @@ impl<'a> CpuBus<'a> {
             }
             _ => return Ok(false),
         }
+        if timed { self.idle(SWI_LEAVE)?; }
         Ok(true)
     }
 
@@ -817,23 +848,92 @@ fn bios_sine(angle: u8) -> i32 {
     if angle & 128 == 0 { value } else { -value }
 }
 
-fn bios_atan(t: i32) -> i32 {
-    let a = -(t * t >> 14);
-    let mut b: i32 = 0xa9;
-    for c in [0x390, 0x91c, 0xfb6, 0x16aa, 0x2081, 0x3651, 0xa2f9] {
-        b = (b.wrapping_mul(a) >> 14) + c;
-    }
-    t.wrapping_mul(b) >> 16
+// 按 emibios 0.2.2 在片内栈上的指令路径计时。向量、读服务号和返回取指由总线另计。
+// 分派前的保存与查表共 21 拍，返回时恢复寄存器和状态共 16 拍。
+const SWI_ENTER: u32 = 21;
+const SWI_LEAVE: u32 = 16;
+
+// 先把除数移到最高商位，再逐位试减。每多一位，归一化和试减各增加 6、7 拍。
+// 首次试减后余量大于等于 2 时，进入较长的分支。
+fn division_loop_cycles(n: u32, d: u32) -> u32 {
+    let shifts = (n / d).ilog2();
+    13 * shifts + if n - (d << shifts) >= 2 { 5 } else { 0 }
 }
 
-fn bios_atan2(x: i32, y: i32) -> u32 {
-    if y == 0 { return if x < 0 { 0x8000 } else { 0 }; }
-    let angle = if x.abs() >= y.abs() {
-        bios_atan((y << 14) / x) + if x < 0 { 0x8000 } else { 0 }
+fn division_cycles(n: u32, d: u32) -> u32 {
+    if d == 0 || d > n / 2 { 22 } else { 17 + division_loop_cycles(n, d) }
+}
+
+// 初值按两位一组确定，随后牛顿迭代，直到估计值不再下降。
+// 每轮保留除法的商和平均值，调用者能读到最后一轮的 r3 和 r1。
+fn bios_sqrt(regs: &mut [u32]) -> u32 {
+    let n = regs[0];
+    if n == 0 {
+        regs[1] = 0;
+        regs[3] = 1;
+        return 51;
+    }
+    let shifts = (32 - n.leading_zeros()) / 2;
+    let mut root = 1 << shifts;
+    let mut cycles = if shifts == 0 { 11 } else { 7 + 6 * shifts };
+    cycles += 3;
+    if root < n >> shifts {
+        root *= 2;
+        cycles += 6;
+    }
+    loop {
+        let small = root > n / 2;
+        cycles += if small { 13 } else { 12 + division_loop_cycles(n, root) };
+        let quotient = n / root;
+        let next = (root + quotient) >> 1;
+        if next >= root {
+            regs[0] = root;
+            regs[1] = next;
+            regs[3] = quotient;
+            return cycles + 5;
+        }
+        root = next;
+        cycles += if small { 6 } else { 2 };
+    }
+}
+
+// ARM 的乘法取低 32 位，再做算术右移。保留调用者可见的两个中间值。
+fn bios_atan(t: i32, regs: &mut [u32]) -> u32 {
+    // 34 条指令和返回重填，九次乘法的内部周期随乘数变化。
+    let mut cycles = 36 + 2 * crate::multiply_cycles(t as u32, true);
+    let a = -(t.wrapping_mul(t) >> 14);
+    let mut b: i32 = 0xa9;
+    for c in [0x390, 0x91c, 0xfb6, 0x16aa, 0x2081, 0x3651, 0xa2f9] {
+        cycles += crate::multiply_cycles(b as u32, true);
+        b = (b.wrapping_mul(a) >> 14) + c;
+    }
+    regs[0] = (t.wrapping_mul(b) >> 16) as u32;
+    regs[1] = a as u32;
+    regs[3] = b as u32;
+    cycles
+}
+
+fn bios_atan2(regs: &mut [u32]) {
+    let (x, y) = (regs[0] as i32, regs[1] as i32);
+    regs[0] = if y == 0 {
+        if x < 0 { 0x8000 } else { 0 }
+    } else if x == 0 {
+        if y < 0 { 0xc000 } else { 0x4000 }
     } else {
-        (if y < 0 { 0xc000 } else { 0x4000 }) - bios_atan((x << 14) / y)
+        let (ax, ay) = (x.wrapping_abs(), y.wrapping_abs());
+        // 等长且同为负数时按纵轴折算。左移和有符号除法都保留 32 位回绕。
+        if ax > ay || (ax == ay && (x >= 0 || y >= 0)) {
+            bios_atan((y << 14).wrapping_div(x), regs);
+            let base: u32 = if x < 0 { 0x8000 } else if y < 0 { 0x10000 } else { 0 };
+            base.wrapping_add(regs[0])
+        } else {
+            bios_atan((x << 14).wrapping_div(y), regs);
+            let base: u32 = if y < 0 { 0xc000 } else { 0x4000 };
+            base.wrapping_sub(regs[0])
+        }
     };
-    angle as u32 & 0xffff
+    // 服务退出时 r3 保存分派器的返回地址。轴上的输入不经过反正切多项式。
+    regs[3] = 0x170;
 }
 
 #[cfg(any(test, feature = "iwram-write-log"))]

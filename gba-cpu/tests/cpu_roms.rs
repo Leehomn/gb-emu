@@ -326,16 +326,15 @@ fn mgba_peripheral_and_edge_case_scores() {
 #[test]
 #[ignore = "需公开 mGBA 测试 ROM。单独对照两条 HLE 路径，外部 BIOS 测试仍要求满分"]
 fn builtin_bios_matches_direct_hle_scores() {
-    for (index, name, baseline, total) in [
-        (0, "Memory tests", 1552, 1552),
-        (8, "BIOS math tests", 328, 615),
-        (2, "Timing tests", 1880, 2020),
+    for (index, name, total) in [
+        (0, "Memory tests", 1552),
+        (8, "BIOS math tests", 615),
+        (2, "Timing tests", 2020),
     ] {
         let direct = run_suite(index, name, Boot::Direct);
         let builtin = run_suite(index, name, Boot::Builtin);
         println!("{name}：直接 HLE {}/{total}，内置实验镜像 {}/{total}", direct.0, builtin.0);
-        assert_eq!(direct.1, total);
-        assert!(direct.0 >= baseline, "直启 HLE 的 {name} 低于已测基线");
+        assert_eq!(direct, (total, total), "直启 HLE 的 {name} 未满分");
         assert_eq!(builtin, direct, "{name} 两条 HLE 路径出现差异");
     }
 }

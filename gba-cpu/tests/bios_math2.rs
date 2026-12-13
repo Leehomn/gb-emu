@@ -189,3 +189,82 @@ fn soft_reset_selects_boot_target_before_clearing_stack() {
         assert_eq!(bus.read_word(0x0300_7dfc), Ok(u32::MAX));
     }
 }
+
+#[test]
+fn atan_uses_full_registers_and_returns_polynomial_terms() {
+    for (input, expected) in [
+        (0x3fff, [0x1fff, 0xffff_c002, 0x8001]),
+        (0x10000, [0xffff_a2f9, 0, 0xa2f9]),
+        (-1, [u32::MAX, 0, 0xa2f9]),
+    ] {
+        let r = math(9, input, 17).regs;
+        assert_eq!([r[0], r[1], r[3]], expected);
+    }
+}
+
+#[test]
+fn atan2_preserves_axis_input_and_handles_wrapped_ratios() {
+    for (x, y, angle, r1) in [
+        (0x8000, 0, 0, 0),
+        (0, 3, 0x4000, 3),
+        (-1, 1, 0x6000, 0xffff_c000),
+        (1, 3, 0x32e5, 0xffff_f8e4),
+        (i32::MIN, 1, 0x4000, 0),
+        (0x4000_0000, -16, 0x10000, 0),
+    ] {
+        let (mut cpu, mut bus) = setup(10, [x as u32, y as u32, 42, 0]);
+        cpu.step(&mut bus).unwrap();
+        assert_eq!(cpu.regs[..4], [angle, r1, 42, 0x170]);
+    }
+}
+
+#[test]
+fn sqrt_returns_the_last_average_and_quotient() {
+    for (n, expected) in [
+        (0, [0, 0, 1]),
+        (3, [1, 2, 3]),
+        (255, [15, 16, 17]),
+        (-1, [65535, 65536, 65537]),
+    ] {
+        let r = math(8, n, 17).regs;
+        assert_eq!([r[0], r[1], r[3]], expected);
+    }
+}
+
+// 在卡带首条 ARM 指令前启用定时器 0，取返回到下一条指令时的读数。
+// 这些独立样本来自同一配置的 emibios 0.2.2，涵盖归一化、迭代和不同乘数。
+fn timed_service(service: u32, args: [u32; 3], builtin: bool) -> u16 {
+    let (mut cpu, mut bus) = setup(service, [args[0], args[1], args[2], 0]);
+    if builtin { bus.load_builtin_bios().unwrap(); }
+    bus.write_half(0x0400_0102, 0x80).unwrap();
+    for _ in 0..3 {
+        cpu.step(&mut bus).unwrap();
+        if cpu.pc() == ROM_START + 4 { return bus.read_half(0x0400_0100).unwrap(); }
+    }
+    panic!("服务 {service} 未返回");
+}
+
+#[test]
+fn swi_timer_tracks_operands_on_both_hle_paths() {
+    for (service, a, b, ticks) in [
+        (6, 1, 2, 90), (6, 5, 1, 111), (6, 6, 1, 116), (7, 1, 6, 119),
+        (8, 0, 0, 119), (8, 1, 0, 100), (8, 3, 0, 133), (8, u32::MAX, 0, 618),
+        (9, 0, 0, 119), (9, 0x3fff, 0, 121), (9, 0x10000, 0, 123),
+    ] {
+        for builtin in [false, true] {
+            assert_eq!(timed_service(service, [a, b, 0], builtin), ticks, "服务 {service} 输入 {a}、{b}");
+        }
+    }
+}
+
+#[test]
+fn fast_set_timer_distinguishes_fill_and_eight_word_blocks() {
+    for (mode, ticks) in [
+        (0, 105), (8, 177), (9, 240), (16, 240),
+        (0x0100_0008, 142), (0x0100_0010, 155),
+    ] {
+        for builtin in [false, true] {
+            assert_eq!(timed_service(12, [SRC, DST, mode], builtin), ticks, "模式 {mode:x}");
+        }
+    }
+}
