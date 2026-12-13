@@ -182,17 +182,7 @@ impl Bus {
     fn sample_opcode(&mut self, addr: u32, width: u32) -> Option<u32> {
         // Without a BIOS, dispatch all IRQs through the cartridge's ARM handler.
         if self.bios.is_none() && width == 4 {
-            let opcode = match addr {
-                0x18 => Some(0xea00_0042), // b 0x128
-                0x128 => Some(0xe92d_500f), // push {r0-r3,r12,lr}
-                0x12c => Some(0xe3a0_0301), // mov r0,#0x04000000
-                0x130 => Some(0xe28f_e000), // add lr,pc,#0
-                0x134 => Some(0xe510_f004), // ldr pc,[r0,#-4]
-                0x138 => Some(0xe8bd_500f),
-                0x13c => Some(0xe25e_f004), // subs pc,lr,#4
-                0x144 => Some(0xe55e_c002),
-                _ => None,
-            };
+            let opcode = crate::builtin_bios::irq_word(addr);
             if let Some(word) = opcode {
                 self.bios_latch = word;
                 return opcode;
@@ -243,6 +233,8 @@ impl<'a> CpuBus<'a> {
         Self { bus, pc, width, decoded, fetched: None, fetch_pending: true,
             previous_data: None, read_data: false, data_after_dma: false, jumped: false, swi_target: None }
     }
+
+    pub fn uses_builtin_bios(&self) -> bool { self.bus.builtin_bios }
 
     pub fn has_bios(&self) -> bool { self.bus.bios.is_some() }
 

@@ -57,7 +57,68 @@ struct SpritePixels {
     y: i32,
     dx: i32,
     dy: i32,
-    tile: u16,
+    a0: u16,
+    a1: u16,
+    a2: u16,
+    col: i32,
+    row: i32,
+}
+
+// 跨行取数可能延续到目标行第 38 拍。奇偶行分别保存，避免启动下一行时覆盖本行。
+struct SpriteLine {
+    row: Option<u16>,
+    pixels: [Option<(u8, u16, u16)>; crate::WIDTH],
+    window: [bool; crate::WIDTH],
+}
+
+impl Default for SpriteLine {
+    fn default() -> Self {
+        Self { row: None, pixels: [None; crate::WIDTH], window: [false; crate::WIDTH] }
+    }
+}
+
+impl SpriteLine {
+    fn sample(&mut self, p: &SpritePixels, display: u16, mosaic: u16, vram: &[u8]) {
+        let size = if p.a0 & 0x1000 == 0 { 1 } else { i32::from((mosaic >> 8) & 15) + 1 };
+        for step in 0..if p.affine { 1 } else { 2 } {
+            let col = p.col + step;
+            let x = (i32::from(p.a1 & 511) + col) & 511;
+            if x >= crate::WIDTH as i32 { continue; }
+            let held = (x % size).min(col);
+            let (u, v) = if p.affine {
+                ((p.x - held * p.dx) >> 8, (p.y - held * p.dy) >> 8)
+            } else {
+                let u = if p.a1 & 0x1000 == 0 { col - held } else { p.width - 1 - col + held };
+                let v = if p.a1 & 0x2000 == 0 { p.row } else { p.height - 1 - p.row };
+                (u, v)
+            };
+            if !(0..p.width).contains(&u) || !(0..p.height).contains(&v) { continue; }
+            let index = Bus::sprite_index(vram, display & 0x40 != 0, p.a0, usize::from(p.a2 & 1023), p.width, u, v);
+            if index == 0 { continue; }
+            let x = x as usize;
+            if p.a0 & 0x0c00 == 0x0800 {
+                self.window[x] = true;
+            } else if self.pixels[x].is_none_or(|(_, _, prev)| (p.a2 & 0xc00) < (prev & 0xc00)) {
+                self.pixels[x] = Some((index, p.a0, p.a2));
+            }
+        }
+    }
+}
+
+impl Hardware {
+    pub(super) fn visit_sprite_line(&self, y: u16, window: bool, range: &std::ops::Range<usize>,
+        mut visit: impl FnMut(usize, u8, u16, u16)) -> bool {
+        let line = &self.sprite_lines[usize::from(y & 1)];
+        if line.row != Some(y) { return false; }
+        for x in range.clone() {
+            if window {
+                if line.window[x] { visit(x, 1, 0x800, 0); }
+            } else if let Some((index, a0, a2)) = line.pixels[x] {
+                visit(x, index, a0, a2);
+            }
+        }
+        true
+    }
 }
 
 impl SpriteFetch {
@@ -70,7 +131,8 @@ impl SpriteFetch {
         };
     }
 
-    fn step(&mut self, display: u16, oam: &[u8; 1024], mosaic: u16, dot: u16) -> (bool, bool) {
+    fn step(&mut self, display: u16, oam: &[u8; 1024], mosaic: u16, dot: u16,
+        output: Option<(&[u8], &mut SpriteLine)>) -> (bool, bool) {
         if dot % 2 != 0 { return (false, false); }
         let Some(row) = self.target_line else { return (false, false); };
         let elapsed = (dot + LINE_CYCLES - SPRITE_START) % LINE_CYCLES;
@@ -84,7 +146,14 @@ impl SpriteFetch {
         if pixels.remaining > 0 && !(pixels.affine && self.read_next_attribute) {
             vram = (!pixels.affine || ((0..pixels.width).contains(&(pixels.x >> 8))
                 && (0..pixels.height).contains(&(pixels.y >> 8))))
-                && ((display & 7) < 3 || pixels.tile >= 512);
+                && ((display & 7) < 3 || (pixels.a2 & 1023) >= 512);
+            // 仅真实时钟推进提交像素，等待周期预测使用副本且不写入缓冲。
+            if let Some((memory, line)) = output {
+                if (display & 7) < 3 || (pixels.a2 & 1023) >= 512 {
+                    line.sample(pixels, display, mosaic, memory);
+                }
+            }
+            pixels.col += if pixels.affine { 1 } else { 2 };
             pixels.x += pixels.dx;
             pixels.y += pixels.dy;
             pixels.remaining -= 1;
@@ -101,7 +170,7 @@ impl SpriteFetch {
         let attr = |i: usize| u16::from_le_bytes([entry[i], entry[i + 1]]);
         if self.words_left != 0 {
             if self.words_left == if self.pending.affine { 5 } else { 1 } {
-                self.pending.tile = attr(4) & 1023;
+                self.pending.a2 = attr(4);
             } else {
                 let component = usize::from(4 - self.words_left);
                 let offset = self.matrix_base + component * 8;
@@ -140,14 +209,17 @@ impl SpriteFetch {
         let clip = if x >= 240 { (512 - x) & if affine { !0 } else { !1 } } else { 0 };
         let visible = width * scale - clip;
         if visible <= 0 { return (true, vram); }
-        let mut pixels = SpritePixels { width, height, affine, ..SpritePixels::default() };
+        let sample_row = if a0 & 0x1000 != 0 {
+            (local_y - i32::from(row) % (i32::from(mosaic >> 12) + 1)).max(0)
+        } else { local_y };
+        let mut pixels = SpritePixels {
+            width, height, affine, a0, a1, col: clip, row: sample_row, ..SpritePixels::default()
+        };
         if affine {
             pixels.x = clip - width * scale / 2;
-            let mosaic_height = i32::from(mosaic >> 12) + 1;
-            let sample_row = if a0 & 0x1000 != 0 && a0 & 0x0C00 != 0x0800 {
-                (local_y - i32::from(row) % mosaic_height).max(0)
-            } else { local_y };
-            pixels.y = sample_row - height * scale / 2;
+            // 仿射精灵窗口的总线取数位置不受垂直马赛克影响。
+            let fetch_row = if a0 & 0x0c00 == 0x0800 { local_y } else { sample_row };
+            pixels.y = fetch_row - height * scale / 2;
             self.matrix_base = usize::from((a1 >> 9) & 31) * 32 + 6;
         }
         pixels.remaining = if affine { visible } else { visible / 2 } as u16;
@@ -250,6 +322,7 @@ impl Default for BackgroundLine {
 pub(crate) struct Hardware {
     line: u16,
     sprites: SpriteFetch,
+    sprite_lines: Box<[SpriteLine; 2]>,
     pub(crate) backgrounds: BackgroundLine,
     display_latch: [u16; 3],
     pub(crate) frame: u64,
@@ -961,7 +1034,7 @@ impl Bus {
                 line = (line + 1) % FRAME_LINES;
             }
             if dot == SPRITE_START { sprites.start(line, self.display_control); }
-            let (attributes, pixels) = sprites.step(self.display_control, &self.oam, self.mosaic, dot);
+            let (attributes, pixels) = sprites.step(self.display_control, &self.oam, self.mosaic, dot, None);
             available += u16::from(if oam { !attributes } else { !pixels });
         }
         cycles
@@ -1113,12 +1186,19 @@ impl Bus {
         }
         if self.hw.dot == SPRITE_START {
             self.hw.sprites.start(self.hw.line, self.display_control);
+            if let Some(row) = self.hw.sprites.target_line {
+                let line = &mut self.hw.sprite_lines[usize::from(row & 1)];
+                *line = SpriteLine { row: Some(row), ..SpriteLine::default() };
+            }
         }
         if self.display_control & 0x1000 != 0 && self.hw.dot % 2 == 0
             && self.hw.sprites.target_line.is_some()
             && (self.hw.sprites.index < 128 || self.hw.sprites.drawing.remaining != 0)
         {
-            self.hw.sprites.step(self.display_control, &self.oam, self.mosaic, self.hw.dot);
+            let row = self.hw.sprites.target_line.unwrap();
+            let output = &mut self.hw.sprite_lines[usize::from(row & 1)];
+            self.hw.sprites.step(self.display_control, &self.oam, self.mosaic, self.hw.dot,
+                Some((&self.vram, output)));
         }
         if self.hw.dot == DISPLAY_LATCH_DOT && (self.hw.line < VISIBLE_LINES || self.hw.line >= 225) {
             if (self.hw.display_latch[0] ^ self.hw.display_latch[1]) & 0x1F80 != 0 {

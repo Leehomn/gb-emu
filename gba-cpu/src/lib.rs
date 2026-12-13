@@ -2,6 +2,7 @@ mod hardware;
 mod link;
 pub use link::{LinkCable, LinkPhase, LinkState, SioPeer};
 mod cpu_bus;
+mod builtin_bios;
 #[cfg(any(test, feature = "iwram-write-log"))]
 pub use cpu_bus::{WriteRecord, WriteSource, WRITE_LOG_CAP};
 mod cartridge_save;
@@ -149,6 +150,7 @@ pub struct Bus {
     keyinput: u16,
     pub(crate) hw: hardware::Hardware,
     bios: Option<Vec<u8>>,
+    builtin_bios: bool,
     bios_latch: u32,
     gamepak_prefetch: cpu_bus::GamePakPrefetch,
     bios_wait: Option<cpu_bus::IntrWait>,
@@ -241,6 +243,7 @@ impl Bus {
             keyinput: 0x03FF,
             hw: hardware::Hardware::default(),
             bios: None,
+            builtin_bios: false,
             bios_latch: 0,
             bios_wait: None,
             gamepak_prefetch: cpu_bus::GamePakPrefetch::default(),
@@ -633,6 +636,7 @@ impl Bus {
     /// 使用调用者自备的 16 KiB BIOS，不附带 BIOS 文件。
     pub fn load_bios(&mut self, bytes: Vec<u8>) -> Result<(), Fault> {
         if bytes.len() != 0x4000 { return Err(Fault::InvalidBiosSize(bytes.len())); }
+        self.builtin_bios = false;
         self.bios = Some(bytes);
         Ok(())
     }
@@ -780,7 +784,7 @@ impl Bus {
         &self, y: usize, affine_origins: [[i32; 2]; 2], columns: &Range<usize>, display: u16, scanout: bool,
     ) -> ([[ScanlinePixel; 2]; WIDTH], [u8; WIDTH]) {
         let mode = display & 7;
-        let layer_masks = self.window_layer_masks(y, mode, columns, display);
+        let layer_masks = self.window_layer_masks(y, mode, columns, display, scanout);
         let backdrop = ScanlinePixel {
             color: self.palette_color(0), priority: 4, layer: 5, semi_transparent: false,
         };
@@ -805,19 +809,19 @@ impl Bus {
             self.draw_bitmap_background(mode, affine_origins[0], &mut pixels, &layer_masks, columns, scanout);
         }
         if display & 0x1000 != 0 {
-            self.overlay_sprites(y as i32, mode, &mut pixels, &layer_masks, columns);
+            self.overlay_sprites(y as i32, mode, &mut pixels, &layer_masks, columns, scanout);
         }
         (pixels, layer_masks)
     }
 
-    fn window_layer_masks(&self, y: usize, mode: u16, columns: &Range<usize>, display: u16) -> [u8; WIDTH] {
+    fn window_layer_masks(&self, y: usize, mode: u16, columns: &Range<usize>, display: u16, scanout: bool) -> [u8; WIDTH] {
         if display & 0xE000 == 0 {
             return [0x3F; WIDTH];
         }
         let mut masks = [self.window_control[1] as u8; WIDTH];
         if display & 0x9000 == 0x9000 {
             let inside = (self.window_control[1] >> 8) as u8;
-            self.for_each_sprite_pixel(y as i32, mode, true, columns, |x, _, _, _| {
+            self.for_each_sprite_pixel(y as i32, mode, true, columns, scanout, |x, _, _, _| {
                 masks[x] = inside;
             });
         }
@@ -1002,9 +1006,10 @@ impl Bus {
         pixels: &mut [[ScanlinePixel; 2]; WIDTH],
         layer_masks: &[u8; WIDTH],
         columns: &Range<usize>,
+        scanout: bool,
     ) {
         let mut sprites = [None::<ScanlinePixel>; WIDTH];
-        self.for_each_sprite_pixel(y, mode, false, columns, |x, index, a0, a2| {
+        self.for_each_sprite_pixel(y, mode, false, columns, scanout, |x, index, a0, a2| {
             let priority = (a2 >> 10) & 3;
             if layer_masks[x] & (1 << 4) == 0 || pixels[x][1].priority < priority
                 || sprites[x].is_some_and(|sprite| sprite.priority <= priority)
@@ -1045,8 +1050,13 @@ impl Bus {
         mode: u16,
         window_only: bool,
         columns: &Range<usize>,
+        scanout: bool,
         mut visit: impl FnMut(usize, u8, u16, u16),
     ) {
+        if scanout && self.hw.visit_sprite_line(y as u16, window_only, columns, &mut visit) {
+            return;
+        }
+        // 首帧第 0 行可能没有前一行的预取。预览和总线预测也保留即时取样。
         let one_dimensional = self.display_control & 0x40 != 0;
         let mut cycles: i32 = if self.display_control & 0x20 == 0 { 1210 } else { 954 };
         for entry in self.oam.chunks_exact(8) {
@@ -1083,10 +1093,6 @@ impl Bus {
             let block_height = if mosaic { i32::from(self.mosaic >> 12) + 1 } else { 1 };
             let sample_row = (row - y % block_height).max(0);
             let matrix = affine.then(|| self.sprite_matrix(a1));
-            let depth_8 = a0 & 0x2000 != 0;
-            let tile_width = if depth_8 { 2 } else { 1 };
-            let stride = if one_dimensional { width as usize / 8 * tile_width } else { 32 };
-            let tile = if depth_8 && !one_dimensional { tile & !1 } else { tile };
             for col in first_col..end_col {
                 let x = sx + col;
                 let sample_col = (col - x % block_width).max(0);
@@ -1101,24 +1107,32 @@ impl Bus {
                     (u, v)
                 };
                 if !(0..width).contains(&u) || !(0..height).contains(&v) { continue; }
-                let (u, v) = (u as usize, v as usize);
-                let tile_col = u / 8 * tile_width;
-                let tile_row = v / 8 * stride;
-                let offset = if one_dimensional {
-                    tile + tile_row + tile_col
-                } else {
-                    (tile & !31) + ((tile + tile_col) & 31) + tile_row
-                };
-                let address = 0x10000 + (offset & 1023) * 32;
-                let index = if depth_8 {
-                    self.vram[address + (v % 8) * 8 + u % 8]
-                } else {
-                    (self.vram[address + (v % 8) * 4 + (u % 8) / 2] >> ((u & 1) * 4)) & 15
-                };
+                let index = Self::sprite_index(&self.vram, one_dimensional, a0, tile, width, u, v);
                 if index != 0 {
                     visit(x as usize, index, a0, a2);
                 }
             }
+        }
+    }
+
+    fn sprite_index(vram: &[u8], one_dimensional: bool, a0: u16, tile: usize, width: i32, u: i32, v: i32) -> u8 {
+        let depth_8 = a0 & 0x2000 != 0;
+        let tile_width = if depth_8 { 2 } else { 1 };
+        let stride = if one_dimensional { width as usize / 8 * tile_width } else { 32 };
+        let tile = if depth_8 && !one_dimensional { tile & !1 } else { tile };
+        let (u, v) = (u as usize, v as usize);
+        let tile_col = u / 8 * tile_width;
+        let tile_row = v / 8 * stride;
+        let offset = if one_dimensional {
+            tile + tile_row + tile_col
+        } else {
+            (tile & !31) + ((tile + tile_col) & 31) + tile_row
+        };
+        let address = 0x10000 + (offset & 1023) * 32;
+        if depth_8 {
+            vram[address + (v % 8) * 8 + u % 8]
+        } else {
+            (vram[address + (v % 8) * 4 + (u % 8) / 2] >> ((u & 1) * 4)) & 15
         }
     }
 
@@ -1489,6 +1503,11 @@ impl Cpu {
     }
 
     fn step_arm(&mut self, bus: &mut CpuBus<'_>, pc: u32, word: u32) -> Result<u32, Fault> {
+        if pc == builtin_bios::DISPATCH && word == builtin_bios::BRIDGE
+            && self.mode == 0x13 && bus.uses_builtin_bios()
+        {
+            return self.dispatch_builtin_swi(bus);
+        }
         let cond = word >> 28;
         // ARM7TDMI：按 mGBA 的 conditionLut[15]，NV 恒假。
         // allows() 会走下方的条件跳过路径，只将 PC 前进 4 字节。

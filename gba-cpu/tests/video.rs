@@ -1064,3 +1064,99 @@ fn palette_and_scroll_writes_on_either_side_of_a_pixel_boundary() {
         }
     }
 }
+
+fn line_one_sprite(attr: u16) -> Bus {
+    let mut b = Bus::new(&[]);
+    for i in 1..128 { b.write_half(0x0700_0000 + 8 * i, 0x0200).unwrap(); }
+    b.write_half(0x0400_0000, 0x1000).unwrap();
+    b.write_half(0x0700_0000, attr | 1).unwrap();
+    b.write_half(0x0500_0202, 31).unwrap();
+    b.write_half(0x0500_0204, 0x03e0).unwrap();
+    b.write_half(0x0601_0000, 0x1111).unwrap();
+    b.write_half(0x0601_0020, 0x2222).unwrap();
+    b
+}
+
+#[test]
+fn obj_reads_three_attributes_and_the_first_pair_on_distinct_slots() {
+    for (phase, address, value, before) in [
+        (40, 0x0700_0000, 0x0201, [0; 3]),
+        (40, 0x0700_0002, 8, [0; 3]),
+        (42, 0x0700_0004, 1, [0, 255, 0]),
+        (44, 0x0601_0000, 0x2222, [0, 255, 0]),
+    ] {
+        for dot in [phase - 1, phase] {
+            let mut b = line_one_sprite(0);
+            b.advance(dot).unwrap();
+            b.write_half(address, value).unwrap();
+            b.advance(1232 + 1006 - dot).unwrap();
+            let expected = if dot < phase { before } else { [255, 0, 0] };
+            assert_eq!(b.scanout_rgb()[WIDTH * 3..][..3], expected, "第 {dot} 拍 {address:x}");
+            assert_eq!(b.mode3_rgb()[WIDTH * 3..][..3], before);
+        }
+    }
+}
+
+#[test]
+fn affine_obj_latches_matrix_and_pixel_before_the_target_row() {
+    for (phase, addr, value, before) in [(44, 0x0700_0006, 0, [0; 3]), (54, 0x0601_0000, 2, [0, 255, 0])] {
+        for dot in [phase - 1, phase] {
+            let mut b = line_one_sprite(0x100);
+            b.write_half(0x0700_0006, 0x100).unwrap();
+            b.write_half(0x0700_001e, 0x100).unwrap();
+            b.advance(dot).unwrap();
+            b.write_half(addr, value).unwrap();
+            b.advance(1232 + 1006 - dot).unwrap();
+            let expected = if dot < phase { before } else { [255, 0, 0] };
+            assert_eq!(b.scanout_rgb()[WIDTH * 3..][..3], expected, "第 {dot} 拍");
+        }
+    }
+}
+
+#[test]
+fn obj_window_keeps_opaque_and_transparent_samples_latched() {
+    let mut b = line_one_sprite(0x0800);
+    b.write_half(0x0400_0000, 0x9000).unwrap();
+    b.write_half(0x0400_004a, 0x2000).unwrap();
+    b.write_half(0x0400_0050, 0x00a0).unwrap();
+    b.write_half(0x0400_0054, 16).unwrap();
+    b.write_half(0x0601_0000, 1).unwrap();
+    b.advance(44).unwrap();
+    b.write_half(0x0601_0000, 0x10).unwrap();
+    b.advance(1232 + 1006 - 44).unwrap();
+    assert_eq!(b.scanout_rgb()[WIDTH * 3..][..6], [255, 255, 255, 0, 0, 0]);
+    assert_eq!(b.mode3_rgb()[WIDTH * 3..][..6], [0, 0, 0, 255, 255, 255]);
+}
+
+#[test]
+fn sprite_scanout_matches_static_preview_for_flips_mosaic_and_both_strides() {
+    for layout in [0, 0x40] {
+        for attr in [0, 0x2000, 0x1000, 0x3000] {
+            let mut b = line_one_sprite(attr);
+            b.write_half(0x0400_0000, 0x1000 | layout).unwrap();
+            b.write_half(0x0400_004c, 0x2300).unwrap();
+            b.write_half(0x0700_0002, 0x71fd).unwrap(); // 16×16，左侧裁去三列，双向翻转。
+            for index in 1..256 {
+                b.write_half(0x0500_0200 + 2 * index, (index * 91) as u16).unwrap();
+            }
+            for i in 0..640 {
+                b.write_half(0x0601_0000 + 2 * i, (0xa731 * i + 5) as u16).unwrap();
+            }
+            let preview = b.mode3_rgb();
+            b.advance(18 * 1232).unwrap();
+            assert_eq!(b.scanout_rgb()[..18 * WIDTH * 3].iter().zip(&preview)
+                .position(|(a, b)| a != b), None, "布局 {layout:x} 属性 {attr:x}");
+        }
+    }
+}
+
+#[test]
+fn sprite_line_zero_prefetch_survives_vblank_rollover() {
+    let mut b = line_one_sprite(0);
+    b.write_half(0x0700_0000, 0).unwrap();
+    b.advance(227 * 1232 + 44).unwrap();
+    b.write_half(0x0601_0000, 0x2222).unwrap();
+    b.advance(1232 + 1006 - 44).unwrap();
+    assert_eq!(b.scanout_rgb()[..6], [255, 0, 0, 255, 0, 0]);
+    assert_eq!(b.scanout_rgb()[6..9], [0, 255, 0]);
+}

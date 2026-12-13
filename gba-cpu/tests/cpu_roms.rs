@@ -3,14 +3,33 @@ use gba_cpu::{Bus, Cpu};
 const CULT_BIOS: &str = "target/cult-gba-bios.bin";
 const EMI_BIOS: &str = "target/emibios-0.2.2.bin";
 
+enum Boot<'a> {
+    External(&'a str),
+    Direct,
+    Builtin,
+}
+
 fn suite_result(index: usize, name: &str, bios_path: &str) -> (u32, u32) {
+    run_suite(index, name, Boot::External(bios_path))
+}
+
+fn run_suite(index: usize, name: &str, boot: Boot<'_>) -> (u32, u32) {
     let rom = std::fs::read("target/mgba-suite.gba").expect("mGBA 套件缺失，见 README");
-    let bios = std::fs::read(bios_path)
-        .unwrap_or_else(|err| panic!("无法读取 BIOS {bios_path}，见 README：{err}"));
     let mut bus = Bus::from_rom(rom).unwrap();
-    bus.load_bios(bios).unwrap();
-    let mut cpu = Cpu::from_reset();
-    // 两份 BIOS 的启动耗时不同，等到菜单出现再发送按键。
+    let (bios_path, mut cpu) = match boot {
+        Boot::External(path) => {
+            let bios = std::fs::read(path)
+                .unwrap_or_else(|err| panic!("无法读取 BIOS {path}，见 README：{err}"));
+            bus.load_bios(bios).unwrap();
+            (path, Cpu::from_reset())
+        }
+        Boot::Direct => ("直接 HLE", Cpu::skip_bios(&mut bus)),
+        Boot::Builtin => {
+            bus.load_builtin_bios().unwrap();
+            ("内置实验镜像", Cpu::from_reset())
+        }
+    };
+    // 各启动路径的耗时不同，等到菜单出现再发送按键。
     let mut menu_ready = false;
     for frame in 1..=450 {
         cpu.run_frame(&mut bus).unwrap();
@@ -301,5 +320,22 @@ fn mgba_peripheral_and_edge_case_scores() {
         assert_eq!(total, expected_total, "{name}");
         println!("{name} {passes}/{total}");
         assert!(passes >= minimum, "{name} 分数低于已验证基线");
+    }
+}
+
+#[test]
+#[ignore = "需公开 mGBA 测试 ROM。单独对照两条 HLE 路径，外部 BIOS 测试仍要求满分"]
+fn builtin_bios_matches_direct_hle_scores() {
+    for (index, name, baseline, total) in [
+        (0, "Memory tests", 1552, 1552),
+        (8, "BIOS math tests", 328, 615),
+        (2, "Timing tests", 1880, 2020),
+    ] {
+        let direct = run_suite(index, name, Boot::Direct);
+        let builtin = run_suite(index, name, Boot::Builtin);
+        println!("{name}：直接 HLE {}/{total}，内置实验镜像 {}/{total}", direct.0, builtin.0);
+        assert_eq!(direct.1, total);
+        assert!(direct.0 >= baseline, "直启 HLE 的 {name} 低于已测基线");
+        assert_eq!(builtin, direct, "{name} 两条 HLE 路径出现差异");
     }
 }

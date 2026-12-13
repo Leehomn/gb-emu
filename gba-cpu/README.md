@@ -75,7 +75,7 @@ python -X utf8 -B ../tools/batch_probe_gba.py D:/gba-roms-459 --jobs 16 --compar
 
 桌面窗口每次只传入按键状态并显示画面。自制 ARM 程序读取 `KEYINPUT`（地址 `0x04000130`），通过 `TST` 判断按键并决定新位置，再用 `STR` 擦掉旧方块、画出新方块。自动测试检查四个方向、松开按键和屏幕边界。每次窗口刷新对应一轮演示程序循环。普通卡带按硬件的扫描线事件推进整帧。
 
-尚待完善的功能包括精灵数据的逐拍锁存与行内寄存器切换的取数边界、卡带访存边界、各型号 Flash 的实机计时，以及更多卡带的兼容性。位图模式下，映射到背景区域的部分精灵显存镜像读取为零，写入会被忽略。音频已按 DAC 量纲混音，SOUNDBIAS 偏置、10 位裁剪与 PWM 量化（9/8/7/6 位四档）均已实现，非默认档的采样周期仍固定为 32,768 Hz。
+尚待完善的功能包括行内寄存器切换的取数边界、卡带访存边界、各型号 Flash 的实机计时，以及更多卡带的兼容性。位图模式下，映射到背景区域的部分精灵显存镜像读取为零，写入会被忽略。音频已按 DAC 量纲混音，SOUNDBIAS 偏置、10 位裁剪与 PWM 量化（9/8/7/6 位四档）均已实现，非默认档的采样周期仍固定为 32,768 Hz。
 
 ## 本地网页播放器
 
@@ -157,7 +157,23 @@ cargo test --release --offline --locked --test cpu_roms mgba_ -- --ignored --noc
 cargo run --release --offline --locked --example play_rom -- game.gba bios.bin
 ```
 
-桌面命令省略第二个文件时直接启动卡带。从复位到套件菜单已用开源替代 BIOS 验证，任天堂原版 BIOS 仍待使用自备副本验证。无 BIOS 的简化服务覆盖 Halt、Stop 和 VBlankIntrWait。
+桌面命令省略第二个文件时直接启动卡带。从复位到套件菜单已用开源替代 BIOS 验证，任天堂原版 BIOS 仍待使用自备副本验证。直接启动时，Rust 高层仿真（HLE）处理已实现的 SWI 服务，包括 Halt、Stop 和 VBlankIntrWait。
+
+### 可选的内置 BIOS 试验入口
+
+使用 Rust 接口时，先在已装入卡带的总线上调用 `bus.load_builtin_bios()?`，再用 `Cpu::from_reset()` 创建 CPU。桌面端和网页端的默认启动方式保持不变。再次成功加载外部 BIOS 会关闭内置分派。
+
+该入口在内存中生成 16 KiB 的 ARM 镜像，经 `Bus::load_bios` 安装。复位、SWI 和 IRQ 通过镜像向量取指。只有内置镜像在 SVC 模式下执行到 0x100 的指定指令时才转入原有 Rust 服务。镜像不含零售 BIOS 内容，服务覆盖和时序仍受 HLE 限制。
+
+`tests/builtin_bios.rs` 验证复位、ARM 和 Thumb 调用、中断、受保护读取、等待恢复、软复位和外部镜像隔离。备好 mGBA 套件后，可用 `cargo test --release --test cpu_roms builtin_bios_matches_direct_hle_scores -- --ignored --nocapture` 对照两条 HLE 路径。
+
+| mGBA 分组 | 直接 HLE | 内置试验镜像 | 外部 emibios 0.2.2 |
+|---|---:|---:|---:|
+| 内存 | 1552/1552 | 1552/1552 | 1552/1552 |
+| BIOS 数学 | 328/615 | 328/615 | 615/615 |
+| 时序 | 1880/2020 | 1880/2020 | 2020/2020 |
+
+内置镜像单独验收，要求与直接 HLE 同分。相对外部 emibios，数学少通过 287 项，时序少通过 140 项。原有外部 BIOS 测试仍按各自的满分门槛验收。
 
 ## 第三方 Pong 验收
 
@@ -304,7 +320,9 @@ DMA 占用总线时，CPU 等到总线可用才继续，显示、定时器和音
 
 调色板按画面合成需求抢占总线。底色和索引色占用主颜色时隙，透明混色才按需读取第二个颜色。Mode 3 和 Mode 5 的 RGB555 像素可以直接使用显存中的颜色。 [NanoBoyAdvance 画面合成参考](https://github.com/nba-emu/NanoBoyAdvance/blob/master/src/nba/src/hw/ppu/merge.cc)
 
-显示控制寄存器每行第 40 拍采样。背景启用和退出强制空白要等采样值经过三段锁存，关闭背景或开启强制空白立即生效。实时输出会在锁存改变时结算已完成的画面。精灵像素和调色板占用仍有部分依靠分段渲染的取样结果，寄存器在取数途中改写的极端情况待进一步对照真机。 [NanoBoyAdvance 锁存参考](https://github.com/nba-emu/NanoBoyAdvance/blob/master/src/nba/src/hw/ppu/ppu.cc#L234-L237)
+逐行输出按取数时刻保留精灵属性、仿射矩阵、像素索引和精灵窗口覆盖范围。以第一个可见精灵为例，普通精灵在第 40、42 拍读完属性，第 44 拍读取首对像素。仿射精灵从第 44 拍起读取矩阵，第 54 拍读取首个像素。调色板在合成时查询。奇偶行分别保存，取数跨行时互不覆盖。即时预览和首帧缺少预取的行仍按当前内存取样。
+
+显示控制寄存器每行第 40 拍采样。背景启用和退出强制空白要等采样值经过三段锁存，关闭背景或开启强制空白立即生效。实时输出会在锁存改变时结算已完成的画面。调色板占用仍有部分依靠分段渲染的取样结果，寄存器在取数途中改写的极端情况待进一步对照真机。 [NanoBoyAdvance 锁存参考](https://github.com/nba-emu/NanoBoyAdvance/blob/master/src/nba/src/hw/ppu/ppu.cc#L234-L237)
 
 ## 已知启动问题与复核记录
 
