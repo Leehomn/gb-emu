@@ -224,16 +224,25 @@ fn text_fetch_phase(dot: u16, scroll: u16, depth8: bool) -> Option<u16> {
     (data && dot - phase * 4 <= LAST_TEXT_TILE_START).then_some(phase)
 }
 
-pub(crate) struct TextLine {
+pub(crate) struct BackgroundLine {
     through: u16,
+    pub(super) bitmap: [Option<crate::BitmapSample>; crate::WIDTH],
+    // 只在两次同步恰好分开地址拍和数据拍时，才需跨区间保留地址。
+    affine_pending: [Option<(usize, Option<usize>)>; 2],
     tile: [Option<(u16, crate::TextTile)>; 4],
     // None 表示该列尚未取数，Some(0) 是已锁存的透明像素。
     pub(crate) indices: [[Option<u8>; crate::WIDTH]; 4],
 }
 
-impl Default for TextLine {
+impl Default for BackgroundLine {
     fn default() -> Self {
-        Self { through: 0, tile: [None; 4], indices: [[None; crate::WIDTH]; 4] }
+        Self {
+            through: 0,
+            bitmap: [None; crate::WIDTH],
+            affine_pending: [None; 2],
+            tile: [None; 4],
+            indices: [[None; crate::WIDTH]; 4],
+        }
     }
 }
 
@@ -241,7 +250,7 @@ impl Default for TextLine {
 pub(crate) struct Hardware {
     line: u16,
     sprites: SpriteFetch,
-    pub(crate) text: TextLine,
+    pub(crate) backgrounds: BackgroundLine,
     display_latch: [u16; 3],
     pub(crate) frame: u64,
     dot: u16,
@@ -901,7 +910,7 @@ impl Hardware {
             self.dot = 0;
             // 第 1006 拍收行后仍可能写显存，保留已取数的进度直到真正换行。
             if self.line < VISIBLE_LINES {
-                self.text = TextLine::default();
+                self.backgrounds = BackgroundLine::default();
             }
             self.line = (self.line + 1) % FRAME_LINES;
             if self.line == DISPLAY_DMA_END_LINE && self.dma[3].control & 0xB800 == 0xB000 {
@@ -981,18 +990,66 @@ impl Bus {
             && text_fetch_phase(dot, self.bg_scroll[bg * 2], self.bg_control[bg] & 0x80 != 0).is_some()
     }
 
+    fn fetch_origin(&self, index: usize) -> [i32; 2] {
+        let bg = &self.bg_affine[index];
+        let y = usize::from(self.hw.line);
+        if self.bg_sample_row(index + 2, y) == y { bg.origin } else { bg.mosaic_origin }
+    }
+
+    fn sync_affine_fetches(&mut self, index: usize, start: u16, end: u16) {
+        // BG3 在 32、33 拍，BG2 在 34、35 拍，之后每四拍一列。
+        let first = FIRST_BG_FETCH_GROUP + if index == 0 { 2 } else { 0 };
+        if end < first { return; }
+        let bg = index + 2;
+        let origin = self.fetch_origin(index);
+        let from = usize::from(start.saturating_sub(first) / 4);
+        let until = (usize::from((end - first) / 4) + 1).min(crate::WIDTH);
+        for x in from..until {
+            let dot = first + 4 * x as u16;
+            if start > dot { continue; }
+            let address = if start == dot {
+                let Some((column, addr)) = self.hw.backgrounds.affine_pending[index].take() else { continue; };
+                if column != x { continue; }
+                addr
+            } else {
+                self.affine_tile_address(bg, origin, x)
+            };
+            if end == dot {
+                self.hw.backgrounds.affine_pending[index] = Some((x, address));
+            } else {
+                self.hw.backgrounds.indices[bg][x] = Some(address.map_or(0, |addr| self.vram[addr]));
+            }
+        }
+    }
+
     // 在每次可能改变取数结果的写入之前和收行时，按拍补齐尚未处理的时隙。
     // 区间内显存、寄存器不变，各背景可以独立推进，无需每个 CPU 周期遍历四层。
-    pub(crate) fn sync_mode0_fetches(&mut self) {
+    pub(crate) fn sync_background_fetches(&mut self) {
         let end = self.hw.dot;
         if self.hw.line >= VISIBLE_LINES || end > HBLANK_START { return; }
-        let start = self.hw.text.through;
+        let start = self.hw.backgrounds.through;
         if end <= start { return; }
-        self.hw.text.through = end;
+        self.hw.backgrounds.through = end;
         let display = self.hw.latched_display_control(self.display_control, 0x0f00);
-        if display & 0x87 != 0 || display & 0x0f00 == 0 { return; }
-
-        for bg in 0..4 {
+        let mode = display & 7;
+        if display & 0x80 != 0 || display & 0x0f00 == 0 || mode > 5 { return; }
+        if mode >= 3 {
+            if display & 0x0400 == 0 { return; }
+            // 第 35 + 4x 拍锁存原始颜色或调色板索引。只遍历本区间新取到的列。
+            let completed = |dot: u16| usize::from(dot.saturating_sub(FIRST_BG_FETCH_GROUP - 1) / 4).min(crate::WIDTH);
+            let origin = self.fetch_origin(0);
+            for x in completed(start)..completed(end) {
+                self.hw.backgrounds.bitmap[x] = Some(self.bitmap_sample(mode, origin, x));
+            }
+            return;
+        }
+        for index in 0..usize::from(mode) {
+            if display & (0x400 << index) != 0 {
+                self.sync_affine_fetches(index, start, end);
+            }
+        }
+        let text_count = [4, 2, 0][usize::from(mode)];
+        for bg in 0..text_count {
             if display & (0x100 << bg) == 0 { continue; }
             let scroll = self.bg_scroll[bg * 2];
             let depth8 = self.bg_control[bg] & 0x80 != 0;
@@ -1004,11 +1061,11 @@ impl Bus {
                     if dot <= LAST_TEXT_TILE_START {
                         let x = usize::from(dot / 4 + scroll - 8);
                         let tile = self.text_tile(bg, self.hw.line.into(), x);
-                        self.hw.text.tile[bg] = Some((dot, tile));
+                        self.hw.backgrounds.tile[bg] = Some((dot, tile));
                     }
                     continue;
                 }
-                let Some((map_dot, tile)) = self.hw.text.tile[bg] else { continue; };
+                let Some((map_dot, tile)) = self.hw.backgrounds.tile[bg] else { continue; };
                 if map_dot + phase * 4 != dot || tile.depth8 != depth8 { continue; }
                 // 第一个图块可能在屏幕左侧开始。按半字锁存索引，调色板仍在合成时读取。
                 let begin = i32::from(dot / 4) - 9;
@@ -1018,7 +1075,7 @@ impl Bus {
                 for offset in 0..count {
                     let x = (begin + offset as i32) as usize;
                     if x < crate::WIDTH {
-                        self.hw.text.indices[bg][x] = Some(tile.index(data, col + offset));
+                        self.hw.backgrounds.indices[bg][x] = Some(tile.index(data, col + offset));
                     }
                 }
             }
@@ -1047,7 +1104,7 @@ impl Bus {
     fn tick_hardware(&mut self) {
         if let Some(trigger) = self.hw.tick() {
             if trigger == 2 {
-                self.sync_mode0_fetches();
+                self.sync_background_fetches();
                 self.capture_line(usize::from(self.hw.line));
             } else {
                 self.reload_affine_origins();

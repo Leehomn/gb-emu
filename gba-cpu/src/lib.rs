@@ -194,6 +194,13 @@ impl TextTile {
     }
 }
 
+#[derive(Clone, Copy)]
+enum BitmapSample {
+    Transparent,
+    Indexed(u8),
+    Direct(u16),
+}
+
 impl Bus {
     /// Select the serial endpoint. With no endpoint, SO loops back into SI.
     pub fn set_sio_peer(&mut self, peer: Option<Box<dyn SioPeer>>) {
@@ -435,11 +442,13 @@ impl Bus {
     }
 
     fn write_extra(&mut self, addr: u32, data: &[u8]) -> bool {
-        // Mode 0 背景显存的写入只切分取数时隙，不提前结算尚未读取的像素。
-        if self.display_control & 7 == 0 && (VRAM_START..0x0700_0000).contains(&addr)
-            && vram_offset(addr, 0).is_some_and(|offset| offset < 0x10000)
+        let mode = self.display_control & 7;
+        let obj_base = if mode >= 3 { 0x14000 } else { 0x10000 };
+        // 背景显存的写入只切分取数时隙，不提前结算尚未读取的像素。
+        if mode <= 5 && (VRAM_START..0x0700_0000).contains(&addr)
+            && vram_offset(addr, mode).is_some_and(|offset| offset < obj_base)
         {
-            self.sync_mode0_fetches();
+            self.sync_background_fetches();
         } else if (0x0500_0000..0x0800_0000).contains(&addr) {
             self.finish_pixels_before_video_write();
         }
@@ -650,7 +659,7 @@ impl Bus {
     }
 
     fn finish_pixels_before_video_write(&mut self) {
-        self.sync_mode0_fetches();
+        self.sync_background_fetches();
         if let Some((line, columns)) = self.hw.visible_write_position() {
             self.render_line_until(line, columns);
         }
@@ -780,7 +789,7 @@ impl Bus {
             let text_layers = [4, 2, 0][usize::from(mode)];
             for bg in 0..text_layers {
                 if display & (0x100 << bg) != 0 {
-                    let latched = (mode == 0 && scanout).then_some(&self.hw.text.indices[bg]);
+                    let latched = scanout.then_some(&self.hw.backgrounds.indices[bg]);
                     self.draw_text_background(bg, y, &mut pixels, &layer_masks, columns, latched);
                 }
             }
@@ -788,11 +797,12 @@ impl Bus {
             for (index, origin) in affine_origins.into_iter().take(affine_layers).enumerate() {
                 let bg = index + 2;
                 if display & (0x100 << bg) != 0 {
-                    self.draw_affine_background(bg, origin, &mut pixels, &layer_masks, columns);
+                    let latched = scanout.then_some(&self.hw.backgrounds.indices[bg]);
+                    self.draw_affine_background(bg, origin, &mut pixels, &layer_masks, columns, latched);
                 }
             }
         } else if display & 0x400 != 0 {
-            self.draw_bitmap_background(mode, affine_origins[0], &mut pixels, &layer_masks, columns);
+            self.draw_bitmap_background(mode, affine_origins[0], &mut pixels, &layer_masks, columns, scanout);
         }
         if display & 0x1000 != 0 {
             self.overlay_sprites(y as i32, mode, &mut pixels, &layer_masks, columns);
@@ -852,6 +862,22 @@ impl Bus {
         y - y % self.bg_mosaic_size(bg, 4)
     }
 
+    fn bitmap_sample(&self, mode: u16, origin: [i32; 2], x: usize) -> BitmapSample {
+        let (width, height) = if mode == 5 { (160, 128) } else { (240, 160) };
+        let (u, v) = self.bg_affine[0].sample(origin, x);
+        if !(0..width).contains(&u) || !(0..height).contains(&v) {
+            return BitmapSample::Transparent;
+        }
+        let page = if mode != 3 && self.display_control & 0x10 != 0 { 0xa000 } else { 0 };
+        let offset = (v * width + u) as usize;
+        if mode == 4 {
+            BitmapSample::Indexed(self.vram[page + offset])
+        } else {
+            let i = page + offset * 2;
+            BitmapSample::Direct(u16::from_le_bytes([self.vram[i], self.vram[i + 1]]))
+        }
+    }
+
     fn draw_bitmap_background(
         &self,
         mode: u16,
@@ -859,27 +885,39 @@ impl Bus {
         pixels: &mut [[ScanlinePixel; 2]; WIDTH],
         layer_masks: &[u8; WIDTH],
         columns: &Range<usize>,
+        scanout: bool,
     ) {
-        let (width, height) = if mode == 5 { (160, 128) } else { (240, 160) };
-        let page = if mode != 3 && self.display_control & 0x10 != 0 { 0xA000 } else { 0 };
         let block_width = self.bg_mosaic_size(2, 0);
         for (x, pixel) in columns.clone().zip(&mut pixels[columns.clone()]) {
             if layer_masks[x] & (1 << 2) == 0 { continue; }
-            let (map_x, map_y) = self.bg_affine[0].sample(origin, x - x % block_width);
-            if !(0..width).contains(&map_x) || !(0..height).contains(&map_y) { continue; }
-            let offset = (map_y * width + map_x) as usize;
-            let color = if mode == 4 {
-                let index = self.vram[page + offset];
-                if index == 0 { continue; }
-                self.palette_color(usize::from(index))
-            } else {
-                let i = page + offset * 2;
-                u16::from_le_bytes([self.vram[i], self.vram[i + 1]])
+            let sample = x - x % block_width;
+            let fetched = if scanout { self.hw.backgrounds.bitmap[sample] } else { None };
+            let color = match fetched.unwrap_or_else(|| self.bitmap_sample(mode, origin, sample)) {
+                BitmapSample::Transparent | BitmapSample::Indexed(0) => continue,
+                BitmapSample::Indexed(index) => self.palette_color(index.into()),
+                BitmapSample::Direct(color) => color,
             };
             pixel[0] = ScanlinePixel {
                 color, priority: self.bg_control[2] & 3, layer: 2, semi_transparent: false,
             };
         }
+    }
+
+    // 地图时隙只锁存图案地址，下一拍才能读取该地址的颜色索引。
+    fn affine_tile_address(&self, bg: usize, origin: [i32; 2], x: usize) -> Option<usize> {
+        let control = usize::from(self.bg_control[bg]);
+        let size = 128 << (control >> 14);
+        let (mut u, mut v) = self.bg_affine[bg - 2].sample(origin, x);
+        if control & 0x2000 != 0 {
+            u &= size - 1;
+            v &= size - 1;
+        } else if !(0..size).contains(&u) || !(0..size).contains(&v) {
+            return None;
+        }
+        let (u, v) = (u as usize, v as usize);
+        let map = ((control >> 8) & 31) * 0x800 + (v / 8) * (size as usize / 8) + u / 8;
+        let tile = usize::from(self.vram[map & 0xffff]);
+        Some(((control >> 2) & 3) * 0x4000 + tile * 64 + (v % 8) * 8 + u % 8)
     }
 
     fn draw_affine_background(
@@ -889,27 +927,16 @@ impl Bus {
         pixels: &mut [[ScanlinePixel; 2]; WIDTH],
         layer_masks: &[u8; WIDTH],
         columns: &Range<usize>,
+        latched: Option<&[Option<u8>; WIDTH]>,
     ) {
-        let control = usize::from(self.bg_control[bg]);
-        let priority = (control & 3) as u16;
-        let tile_base = ((control >> 2) & 3) * 0x4000;
-        let map_base = ((control >> 8) & 31) * 0x800;
-        let size = 128 << (control >> 14);
-        let wrap = control & 0x2000 != 0;
+        let priority = self.bg_control[bg] & 3;
         let block_width = self.bg_mosaic_size(bg, 0);
         for (x, pixel) in columns.clone().zip(&mut pixels[columns.clone()]) {
             if layer_masks[x] & (1 << bg) == 0 || pixel[1].priority <= priority { continue; }
-            let (mut map_x, mut map_y) = self.bg_affine[bg - 2].sample(origin, x - x % block_width);
-            if wrap {
-                map_x &= size - 1;
-                map_y &= size - 1;
-            } else if !(0..size).contains(&map_x) || !(0..size).contains(&map_y) {
-                continue;
-            }
-            let (map_x, map_y) = (map_x as usize, map_y as usize);
-            let map_index = map_base + (map_y / 8) * (size as usize / 8) + map_x / 8;
-            let tile = usize::from(self.vram[map_index & 0xFFFF]);
-            let index = self.vram[tile_base + tile * 64 + (map_y % 8) * 8 + map_x % 8];
+            let sample = x - x % block_width;
+            let index = latched.and_then(|line| line[sample]).unwrap_or_else(|| {
+                self.affine_tile_address(bg, origin, sample).map_or(0, |addr| self.vram[addr])
+            });
             if index == 0 { continue; }
             ScanlinePixel::add_background(pixel, ScanlinePixel {
                 color: self.palette_color(usize::from(index)), priority, layer: bg as u8,
@@ -954,7 +981,7 @@ impl Bus {
         for (x, pixel) in columns.clone().zip(&mut pixels[columns.clone()]) {
             if layer_masks[x] & (1 << bg) == 0 || pixel[1].priority <= priority { continue; }
             let sample = x - x % block_width;
-            // 即时预览、Mode 1 和分段合成时还未取到的列仍可直接取样。
+            // 即时预览和分段合成时还未取到的列仍可直接取样。
             let index = latched.and_then(|line| line[sample]).unwrap_or_else(|| {
                 let map_x = sample + scroll_x;
                 let tile = self.text_tile(bg, y, map_x);

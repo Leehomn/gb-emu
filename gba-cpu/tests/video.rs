@@ -45,7 +45,12 @@ fn hblank_dma_applies_scroll_to_the_next_line() {
     bus.write_word(0x0400_00D8, 0x0400_0010).unwrap();
     bus.write_word(0x0400_00DC, 0xA000_0001).unwrap();
 
-    bus.advance(1006 + 1232).unwrap();
+    bus.advance(1005).unwrap();
+    assert_eq!(bus.scanout_rgb()[..3], [0; 3]);
+    bus.advance(1).unwrap();
+    assert_eq!(bus.scanout_rgb()[..3], [255, 0, 0]);
+    assert_eq!(bus.scanout_rgb()[WIDTH * 3..][..3], [0; 3]);
+    bus.advance(1232).unwrap();
     let frame = bus.scanout_rgb();
     assert_eq!(&frame[..3], &[255, 0, 0]); // 第一行只用 DMA 之前的滚动值。
     assert_eq!(&frame[WIDTH * 3..(WIDTH + 1) * 3], &[0, 255, 0]);
@@ -53,13 +58,27 @@ fn hblank_dma_applies_scroll_to_the_next_line() {
 
 #[test]
 fn a_vram_word_write_retains_the_completed_pixel_of_the_pair() {
-    let mut bus = Bus::new(&[]);
-    bus.write_half(0x0400_0000, 0x0403).unwrap();
-    bus.write_word(0x0600_0000, 0x001F_001F).unwrap();
-    bus.advance(4).unwrap();
-    bus.write_word(0x0600_0000, 0x03E0_03E0).unwrap();
-    bus.advance(1002).unwrap();
-    assert_eq!(&bus.scanout_rgb()[..6], &[255, 0, 0, 0, 255, 0]);
+    for mode in [3, 4, 5] {
+        for dot in [34, 35, 38, 39] {
+            let mut bus = Bus::new(&[]);
+            let second_page = mode != 3;
+            let address = if second_page { 0x0600_a000 } else { 0x0600_0000 };
+            bus.write_half(0x0400_0000, 0x0400 | mode | if second_page { 16 } else { 0 }).unwrap();
+            bus.write_half(0x0500_0002, 0x001f).unwrap();
+            bus.write_half(0x0500_0004, 0x03e0).unwrap();
+            bus.write_word(address, if mode == 4 { 0x0101_0101 } else { 0x001f_001f }).unwrap();
+            bus.advance(dot).unwrap();
+            bus.write_word(address, if mode == 4 { 0x0202_0202 } else { 0x03e0_03e0 }).unwrap();
+            bus.advance(1006 - dot).unwrap();
+            let expected = match dot {
+                34 => [0, 255, 0, 0, 255, 0],
+                35 | 38 => [255, 0, 0, 0, 255, 0],
+                _ => [255, 0, 0, 255, 0, 0],
+            };
+            assert_eq!(bus.scanout_rgb()[..6], expected, "Mode {mode} 第 {dot} 拍");
+            assert_eq!(bus.mode3_rgb()[..6], [0, 255, 0, 0, 255, 0]);
+        }
+    }
 }
 
 #[test]
@@ -113,7 +132,7 @@ fn segmented_green_swap_uses_both_pixels_of_a_split_pair() {
     bus.write_word(0x0400_0000, 0x0001_0403).unwrap();
     bus.write_word(0x0600_0000, 0x7FE0_001F).unwrap();
     bus.advance(4).unwrap();
-    bus.write_word(0x0600_0000, 0x7C00_03E0).unwrap();
+    bus.write_half(0x0400_0002, 0).unwrap(); // 第一列已交换，第二列按新设置输出。
     bus.advance(1002).unwrap();
     // 每一段都按当时的颜色交换，再写入该段完成的像素。
     assert_eq!(&bus.scanout_rgb()[..6], &[255, 255, 0, 0, 255, 255]);
@@ -890,4 +909,158 @@ fn mode0_map_and_halfword_writes_straddle_the_first_data_fetch() {
     assert_eq!(frame[..6], [0, 0, 0, 255, 0, 0]); // 透明索引也必须锁存。
     assert_eq!(frame[4 * 3..][..3], [255, 0, 0]); // 后半块仍取自图块 0。
     assert_eq!(frame[8 * 3..][..3], [0, 255, 0]); // 下一块重读改写后的图案。
+}
+
+#[test]
+fn affine_fetches_separate_map_and_data_and_preserve_transparency() {
+    for (mode, bg, map) in [(1, 2, 34), (2, 2, 34), (2, 3, 32)] {
+        for (dot, addr, value, color) in [
+            (map - 1, 0x0600_c000, 1, [0, 255, 0]),
+            (map, 0x0600_c000, 1, [255, 0, 0]),
+            (map, 0x0600_0000, 0, [0, 0, 0]),
+            (map + 1, 0x0600_0000, 0, [255, 0, 0]),
+        ] {
+            let mut bus = Bus::new(&[]);
+            bus.write_half(0x0400_0000, mode | (0x100 << bg)).unwrap();
+            bus.write_half(0x0400_0008 + 2 * bg, 0x1800).unwrap();
+            bus.write_half(0x0500_0002, 31).unwrap();
+            bus.write_half(0x0500_0004, 0x3e0).unwrap();
+            bus.write_half(0x0600_0000, 0x0101).unwrap();
+            bus.write_half(0x0600_0040, 0x0202).unwrap();
+            bus.advance(dot).unwrap();
+            bus.write_half(addr, value).unwrap();
+            bus.advance(1006 - dot).unwrap();
+            assert_eq!(bus.scanout_rgb()[..3], color, "Mode {mode} BG{bg} 第 {dot} 拍");
+            let next = if addr == 0x0600_c000 { [0, 255, 0] } else { [0; 3] };
+            assert_eq!(bus.scanout_rgb()[3..6], next);
+            assert_eq!(bus.mode3_rgb()[..3], next);
+        }
+    }
+}
+
+#[test]
+fn mixed_text_and_affine_latch_independently() {
+    let mut bus = Bus::new(&[]);
+    bus.write_half(0x0400_0000, 0x0501).unwrap();
+    bus.write_half(0x0400_0008, 0x1800).unwrap();
+    bus.write_half(0x0400_000c, 0x1905).unwrap();
+    bus.write_half(0x0500_0002, 31).unwrap();
+    bus.write_half(0x0500_0004, 0x3e0).unwrap();
+    bus.write_half(0x0600_4000, 0x0202).unwrap();
+    bus.advance(35).unwrap();
+    bus.write_half(0x0600_0000, 0x0010).unwrap();
+    bus.advance(1).unwrap();
+    bus.write_half(0x0600_0000, 0x1111).unwrap();
+    bus.advance(970).unwrap();
+    assert_eq!(bus.scanout_rgb()[..6], [0, 255, 0, 255, 0, 0]);
+    assert_eq!(bus.mode3_rgb()[..6], [255, 0, 0, 255, 0, 0]);
+}
+
+// 由独立的取数时刻表推导等待点，不调用模拟器的时隙判断函数。
+// BG0 4bpp 不滚动，BG1 8bpp 左移 5 像素，BG2 为仿射层。
+#[test]
+fn mode1_cpu_and_dma_follow_the_mixed_fetch_schedule() {
+    let mut busy = [false; 1232];
+    for (first, offsets) in [(32, &[4, 20][..]), (13, &[4, 12, 20, 28][..])] {
+        for map in (first..=1006).step_by(32) {
+            busy[map] = true;
+            if map < 1004 {
+                for &offset in offsets { busy[map + offset] = true; }
+            }
+        }
+    }
+    for dot in (34..1006).step_by(4) {
+        busy[dot] = true;
+        busy[dot + 1] = true;
+    }
+    let setup = || {
+        let mut bus = Bus::new(&[]);
+        bus.write_half(0x0400_0000, 0x0701).unwrap();
+        bus.write_half(0x0400_000a, 0x80).unwrap();
+        bus.write_half(0x0400_0014, 5).unwrap();
+        bus
+    };
+    for slot in 1..=1231u32 {
+        // 从第二行发起，确保最前面几个位置也能提前启动 DMA。
+        let target = 1232 + slot;
+        let wait = busy[slot as usize..].iter().take_while(|&&v| v).count() as u32;
+        let mut bus = setup();
+        bus.write_word(0x0300_0000, 0xe1c1_00b0).unwrap();
+        bus.write_half(0x0400_0102, 0x80).unwrap();
+        let mut cpu = Cpu::new();
+        cpu.regs[15] = 0x0300_0000;
+        cpu.regs[0] = 0xa55a;
+        cpu.regs[1] = 0x0600_0000;
+        bus.advance(target - 2).unwrap();
+        let before = bus.read_half(0x0400_0100).unwrap();
+        cpu.step(&mut bus).unwrap();
+        let after = bus.read_half(0x0400_0100).unwrap();
+        assert_eq!(u32::from(after - before), 2 + wait, "CPU 第 {slot} 拍");
+        assert_eq!(bus.read_half(0x0600_0000), Ok(0xa55a));
+
+        let mut dma = setup();
+        dma.write_half(0x0300_0000, 0x55aa).unwrap();
+        dma.write_word(0x0400_00d4, 0x0300_0000).unwrap();
+        dma.write_word(0x0400_00d8, 0x0600_0000).unwrap();
+        dma.advance(target - 4).unwrap();
+        dma.write_word(0x0400_00dc, 0x8000_0001).unwrap();
+        dma.advance(3 + wait).unwrap();
+        assert_eq!(dma.read_half(0x0600_0000), Ok(0), "DMA 第 {slot} 拍提前写入");
+        dma.advance(1).unwrap();
+        assert_eq!(dma.read_half(0x0600_0000), Ok(0x55aa), "DMA 第 {slot} 拍延迟写入");
+    }
+}
+
+#[test]
+fn green_swap_pairs_the_two_fetched_bitmap_pixels() {
+    let mut bus = Bus::new(&[]);
+    bus.write_word(0x0400_0000, 0x0001_0403).unwrap();
+    bus.write_word(0x0600_0000, 0x7fe0_001f).unwrap();
+    bus.advance(35).unwrap();
+    bus.write_word(0x0600_0000, 0x7c00_03e0).unwrap();
+    bus.advance(971).unwrap();
+    // 第 35、39 拍分别读取红色和蓝色，两者绿色分量均为零。
+    assert_eq!(bus.scanout_rgb()[..6], [255, 0, 0, 0, 0, 255]);
+}
+
+#[test]
+fn display_enable_just_before_and_after_the_latch_differs_by_one_line() {
+    for (dot, first_line) in [(39, 2), (40, 3)] {
+        let mut bus = Bus::new(&[]);
+        bus.write_half(0x0400_0000, 3).unwrap();
+        for y in 0..4 {
+            for x in [9, 10] {
+                bus.write_half(0x0600_0000 + (240 * y + x) * 2, 31).unwrap();
+            }
+        }
+        bus.advance(dot).unwrap();
+        bus.write_half(0x0400_0000, 0x0403).unwrap();
+        bus.advance(4 * 1232 - dot).unwrap();
+        let at = |y: usize, x: usize| bus.scanout_rgb()[(WIDTH * y + x) * 3];
+        assert_eq!(at(first_line - 1, 10), 0);
+        assert_eq!(at(first_line, 9), 0);
+        assert_eq!(at(first_line, 10), 255);
+    }
+}
+
+#[test]
+fn palette_and_scroll_writes_on_either_side_of_a_pixel_boundary() {
+    for dot in [7, 8] {
+        for scroll in [false, true] {
+            let mut bus = mode0_latch_bus(0, false, 0);
+            bus.write_half(0x0600_c002, 1).unwrap();
+            bus.advance(dot).unwrap();
+            if scroll {
+                bus.write_half(0x0400_0010, 8).unwrap();
+            } else {
+                bus.write_half(0x0500_0002, 0x03e0).unwrap();
+            }
+            bus.advance(1006 - dot).unwrap();
+            let frame = bus.scanout_rgb();
+            assert_eq!(frame[..3], [255, 0, 0]);
+            let expected = if dot == 7 { [0, 255, 0] } else { [255, 0, 0] };
+            assert_eq!(frame[3..6], expected, "第 {dot} 拍，改滚动 {scroll}");
+            assert_eq!(frame[6..9], [0, 255, 0]);
+        }
+    }
 }
