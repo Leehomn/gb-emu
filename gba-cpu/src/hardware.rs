@@ -213,10 +213,35 @@ struct DmaUnit {
     uses_gamepak: bool,
 }
 
+// 同一组取数时隙用于显存争用和逐行输出。相位 0 取地图项，其余取图案半字。
+fn text_fetch_phase(dot: u16, scroll: u16, depth8: bool) -> Option<u16> {
+    if dot > LAST_TEXT_TILE_START + 28 { return None; }
+    let step = dot / 4 + (scroll & 7);
+    if step < 8 { return None; }
+    let phase = step % 8;
+    if phase == 0 { return (dot <= HBLANK_START).then_some(0); }
+    let data = phase == 1 || phase == 5 || (depth8 && phase % 2 == 1);
+    (data && dot - phase * 4 <= LAST_TEXT_TILE_START).then_some(phase)
+}
+
+pub(crate) struct TextLine {
+    through: u16,
+    tile: [Option<(u16, crate::TextTile)>; 4],
+    // None 表示该列尚未取数，Some(0) 是已锁存的透明像素。
+    pub(crate) indices: [[Option<u8>; crate::WIDTH]; 4],
+}
+
+impl Default for TextLine {
+    fn default() -> Self {
+        Self { through: 0, tile: [None; 4], indices: [[None; crate::WIDTH]; 4] }
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct Hardware {
     line: u16,
     sprites: SpriteFetch,
+    pub(crate) text: TextLine,
     display_latch: [u16; 3],
     pub(crate) frame: u64,
     dot: u16,
@@ -874,6 +899,10 @@ impl Hardware {
         }
         if self.dot == LINE_CYCLES {
             self.dot = 0;
+            // 第 1006 拍收行后仍可能写显存，保留已取数的进度直到真正换行。
+            if self.line < VISIBLE_LINES {
+                self.text = TextLine::default();
+            }
             self.line = (self.line + 1) % FRAME_LINES;
             if self.line == DISPLAY_DMA_END_LINE && self.dma[3].control & 0xB800 == 0xB000 {
                 self.dma[3].control &= !0x8000;
@@ -947,19 +976,53 @@ impl Bus {
     }
 
     fn text_background_fetches(&self, dot: u16, layers: u16) -> bool {
-        if dot > LAST_TEXT_TILE_START + 28 { return false; }
-        let layer = usize::from(dot % 4);
-        if layers & (0x0100 << layer) == 0 { return false; }
-        let step = dot / 4 + (self.bg_scroll[layer * 2] & 7);
-        if step < 8 { return false; }
-        let phase = step % 8;
-        if phase == 0 { return dot <= HBLANK_START; }
+        let bg = usize::from(dot % 4);
+        layers & (0x0100 << bg) != 0
+            && text_fetch_phase(dot, self.bg_scroll[bg * 2], self.bg_control[bg] & 0x80 != 0).is_some()
+    }
 
-        // 晚到的地图读取只取编号。此前开始的图块可以读到消隐内。
-        let map_dot = dot - phase * 4;
-        let full_palette = self.bg_control[layer] & 0x0080 != 0;
-        map_dot <= LAST_TEXT_TILE_START
-            && (phase == 1 || phase == 5 || (full_palette && phase % 2 == 1))
+    // 在每次可能改变取数结果的写入之前和收行时，按拍补齐尚未处理的时隙。
+    // 区间内显存、寄存器不变，各背景可以独立推进，无需每个 CPU 周期遍历四层。
+    pub(crate) fn sync_mode0_fetches(&mut self) {
+        let end = self.hw.dot;
+        if self.hw.line >= VISIBLE_LINES || end > HBLANK_START { return; }
+        let start = self.hw.text.through;
+        if end <= start { return; }
+        self.hw.text.through = end;
+        let display = self.hw.latched_display_control(self.display_control, 0x0f00);
+        if display & 0x87 != 0 || display & 0x0f00 == 0 { return; }
+
+        for bg in 0..4 {
+            if display & (0x100 << bg) == 0 { continue; }
+            let scroll = self.bg_scroll[bg * 2];
+            let depth8 = self.bg_control[bg] & 0x80 != 0;
+            let first = start + 1 + (bg as u16 + 3 - start % 4) % 4;
+            for dot in (first..=end).step_by(4) {
+                let Some(phase) = text_fetch_phase(dot, scroll, depth8) else { continue; };
+                if phase == 0 {
+                    // 消隐边界的最后一次编号读取没有后续数据，也不影响可见像素。
+                    if dot <= LAST_TEXT_TILE_START {
+                        let x = usize::from(dot / 4 + scroll - 8);
+                        let tile = self.text_tile(bg, self.hw.line.into(), x);
+                        self.hw.text.tile[bg] = Some((dot, tile));
+                    }
+                    continue;
+                }
+                let Some((map_dot, tile)) = self.hw.text.tile[bg] else { continue; };
+                if map_dot + phase * 4 != dot || tile.depth8 != depth8 { continue; }
+                // 第一个图块可能在屏幕左侧开始。按半字锁存索引，调色板仍在合成时读取。
+                let begin = i32::from(dot / 4) - 9;
+                let count = if depth8 { 2 } else { 4 };
+                let col = usize::from(phase - 1);
+                let data = tile.halfword(&self.vram, col);
+                for offset in 0..count {
+                    let x = (begin + offset as i32) as usize;
+                    if x < crate::WIDTH {
+                        self.hw.text.indices[bg][x] = Some(tile.index(data, col + offset));
+                    }
+                }
+            }
+        }
     }
 
     /// 推进指定的整机时钟拍数，DMA 也在这些周期内占用总线。
@@ -984,6 +1047,7 @@ impl Bus {
     fn tick_hardware(&mut self) {
         if let Some(trigger) = self.hw.tick() {
             if trigger == 2 {
+                self.sync_mode0_fetches();
                 self.capture_line(usize::from(self.hw.line));
             } else {
                 self.reload_affine_origins();

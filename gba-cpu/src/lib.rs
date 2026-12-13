@@ -164,6 +164,36 @@ pub struct Bus {
     drawn_columns: usize,
 }
 
+// 地图项确定图块行、翻转方向和调色板组，图案本身要到对应的半字时隙才读取。
+#[derive(Clone, Copy)]
+struct TextTile {
+    row_address: usize,
+    flip_x: bool,
+    depth8: bool,
+    bank: u8,
+}
+
+impl TextTile {
+    fn column(self, x: usize) -> usize {
+        if self.flip_x { 7 - (x & 7) } else { x & 7 }
+    }
+
+    fn halfword(self, vram: &[u8], x: usize) -> u16 {
+        let col = self.column(x);
+        let offset = if self.depth8 { col } else { col / 2 };
+        let address = self.row_address + (offset & !1);
+        if address >= 0x10000 { return 0; }
+        u16::from_le_bytes([vram[address], vram[address + 1]])
+    }
+
+    fn index(self, data: u16, x: usize) -> u8 {
+        let col = self.column(x);
+        if self.depth8 { return (data >> (8 * (col & 1))) as u8; }
+        let index = ((data >> (4 * (col & 3))) & 15) as u8;
+        if index == 0 { 0 } else { self.bank | index }
+    }
+}
+
 impl Bus {
     /// Select the serial endpoint. With no endpoint, SO loops back into SI.
     pub fn set_sio_peer(&mut self, peer: Option<Box<dyn SioPeer>>) {
@@ -405,7 +435,12 @@ impl Bus {
     }
 
     fn write_extra(&mut self, addr: u32, data: &[u8]) -> bool {
-        if (0x0500_0000..0x0800_0000).contains(&addr) {
+        // Mode 0 背景显存的写入只切分取数时隙，不提前结算尚未读取的像素。
+        if self.display_control & 7 == 0 && (VRAM_START..0x0700_0000).contains(&addr)
+            && vram_offset(addr, 0).is_some_and(|offset| offset < 0x10000)
+        {
+            self.sync_mode0_fetches();
+        } else if (0x0500_0000..0x0800_0000).contains(&addr) {
             self.finish_pixels_before_video_write();
         }
         let (buffer, offset): (&mut [u8], usize) = match addr {
@@ -615,6 +650,7 @@ impl Bus {
     }
 
     fn finish_pixels_before_video_write(&mut self) {
+        self.sync_mode0_fetches();
         if let Some((line, columns)) = self.hw.visible_write_position() {
             self.render_line_until(line, columns);
         }
@@ -631,7 +667,7 @@ impl Bus {
             bg.mosaic_origin
         });
         let display = self.hw.latched_display_control(self.display_control, 0x1F00);
-        let pixels = self.render_line(y, origins, self.drawn_columns..end, display);
+        let pixels = self.render_line(y, origins, self.drawn_columns..end, display, true);
         let range = self.drawn_columns * 3..end * 3;
         self.pending_line[range.clone()].copy_from_slice(&pixels[range]);
         self.drawn_columns = end;
@@ -651,11 +687,11 @@ impl Bus {
                 let row = self.bg_sample_row(index + 2, y) as i32;
                 [0, 1].map(|axis| bg.reference(axis) + row * bg.line_step(axis))
             });
-            self.render_line(y, origins, 0..WIDTH, self.display_control)
+            self.render_line(y, origins, 0..WIDTH, self.display_control, false)
         }).collect()
     }
 
-    fn render_line(&self, y: usize, affine_origins: [[i32; 2]; 2], mut columns: Range<usize>, display: u16) -> [u8; WIDTH * 3] {
+    fn render_line(&self, y: usize, affine_origins: [[i32; 2]; 2], mut columns: Range<usize>, display: u16, scanout: bool) -> [u8; WIDTH * 3] {
         let mut frame = [0; WIDTH * 3];
         if self.green_swap != 0 {
             // 相邻像素互换绿色，分段边界落在奇数列时也要取到配对像素。
@@ -669,7 +705,7 @@ impl Bus {
         }
         let mode = display & 7;
         if mode > 5 { return frame; }
-        let (pixels, layer_masks) = self.scanline_layers(y, affine_origins, &columns, display);
+        let (pixels, layer_masks) = self.scanline_layers(y, affine_origins, &columns, display, scanout);
         let effect = (self.blend_control >> 6) & 3;
         let amount = self.brightness.min(16);
         let eva = (self.blend_alpha & 31).min(16);
@@ -721,7 +757,7 @@ impl Bus {
             let bg = &self.bg_affine[index];
             if self.bg_sample_row(index + 2, row) == row { bg.origin } else { bg.mosaic_origin }
         });
-        let (pixels, masks) = self.scanline_layers(row, origins, &(column..column + 1), display);
+        let (pixels, masks) = self.scanline_layers(row, origins, &(column..column + 1), display, false);
         let [top, below] = pixels[column];
         if second_color {
             (!direct_color || below.layer != 2)
@@ -732,7 +768,7 @@ impl Bus {
     }
 
     fn scanline_layers(
-        &self, y: usize, affine_origins: [[i32; 2]; 2], columns: &Range<usize>, display: u16,
+        &self, y: usize, affine_origins: [[i32; 2]; 2], columns: &Range<usize>, display: u16, scanout: bool,
     ) -> ([[ScanlinePixel; 2]; WIDTH], [u8; WIDTH]) {
         let mode = display & 7;
         let layer_masks = self.window_layer_masks(y, mode, columns, display);
@@ -744,7 +780,8 @@ impl Bus {
             let text_layers = [4, 2, 0][usize::from(mode)];
             for bg in 0..text_layers {
                 if display & (0x100 << bg) != 0 {
-                    self.draw_text_background(bg, y, &mut pixels, &layer_masks, columns);
+                    let latched = (mode == 0 && scanout).then_some(&self.hw.text.indices[bg]);
+                    self.draw_text_background(bg, y, &mut pixels, &layer_masks, columns, latched);
                 }
             }
             let affine_layers = usize::from(mode);
@@ -881,6 +918,27 @@ impl Bus {
         }
     }
 
+    fn text_tile(&self, bg: usize, y: usize, x: usize) -> TextTile {
+        let control = usize::from(self.bg_control[bg]);
+        let wide = 1 + ((control >> 14) & 1);
+        let tall = 1 + ((control >> 15) & 1);
+        let map_x = x & (wide * 256 - 1);
+        let map_y = (self.bg_sample_row(bg, y) + usize::from(self.bg_scroll[bg * 2 + 1])) & (tall * 256 - 1);
+        let block = ((control >> 8) & 31) + map_x / 256 + (map_y / 256) * wide;
+        let slot = (map_x / 8) % 32 + ((map_y / 8) % 32) * 32;
+        let address = (block * 0x800 + slot * 2) & 0xffff;
+        let entry = usize::from(u16::from_le_bytes([self.vram[address], self.vram[address + 1]]));
+        let row = if entry & 0x0800 != 0 { 7 - map_y % 8 } else { map_y % 8 };
+        let depth8 = control & 0x80 != 0;
+        let base = ((control >> 2) & 3) * 0x4000;
+        TextTile {
+            row_address: base + ((entry & 1023) * 8 + row) * if depth8 { 8 } else { 4 },
+            flip_x: entry & 0x0400 != 0,
+            depth8,
+            bank: ((entry >> 12) * 16) as u8,
+        }
+    }
+
     fn draw_text_background(
         &self,
         bg: usize,
@@ -888,46 +946,23 @@ impl Bus {
         pixels: &mut [[ScanlinePixel; 2]; WIDTH],
         layer_masks: &[u8; WIDTH],
         columns: &Range<usize>,
+        latched: Option<&[Option<u8>; WIDTH]>,
     ) {
-        let control = usize::from(self.bg_control[bg]);
-        let priority = (control & 3) as u16;
-        let tile_base = ((control >> 2) & 3) * 0x4000;
-        let map_base = ((control >> 8) & 31) * 0x800;
-        let wide = 1 + ((control >> 14) & 1);
-        let tall = 1 + ((control >> 15) & 1);
-        let depth_8 = control & 0x80 != 0;
+        let priority = self.bg_control[bg] & 3;
         let scroll_x = usize::from(self.bg_scroll[bg * 2]);
-        let x_mask = wide * 256 - 1;
-        let y_mask = tall * 256 - 1;
         let block_width = self.bg_mosaic_size(bg, 0);
-        let map_y = (self.bg_sample_row(bg, y) + usize::from(self.bg_scroll[bg * 2 + 1])) & y_mask;
         for (x, pixel) in columns.clone().zip(&mut pixels[columns.clone()]) {
             if layer_masks[x] & (1 << bg) == 0 || pixel[1].priority <= priority { continue; }
-            let map_x = (x - x % block_width + scroll_x) & x_mask;
-            let block = map_x / 256 + (map_y / 256) * wide;
-            let tile_in_block = (map_x / 8) % 32 + ((map_y / 8) % 32) * 32;
-            let entry_address = (map_base + block * 0x800 + tile_in_block * 2) & 0xFFFF;
-            let entry = usize::from(u16::from_le_bytes([
-                self.vram[entry_address], self.vram[entry_address + 1],
-            ]));
-            let mut col = map_x % 8;
-            let mut row = map_y % 8;
-            if entry & 0x0400 != 0 { col = 7 - col; }
-            if entry & 0x0800 != 0 { row = 7 - row; }
-            let tile = entry & 1023;
-            let address = if depth_8 {
-                tile_base + tile * 64 + row * 8 + col
-            } else {
-                tile_base + tile * 32 + row * 4 + col / 2
-            };
-            // 普通背景的图块存储区止于精灵显存之前。
-            if address >= 0x10000 { continue; }
-            let byte = usize::from(self.vram[address]);
-            let index = if depth_8 { byte } else { (byte >> ((col & 1) * 4)) & 15 };
+            let sample = x - x % block_width;
+            // 即时预览、Mode 1 和分段合成时还未取到的列仍可直接取样。
+            let index = latched.and_then(|line| line[sample]).unwrap_or_else(|| {
+                let map_x = sample + scroll_x;
+                let tile = self.text_tile(bg, y, map_x);
+                tile.index(tile.halfword(&self.vram, map_x), map_x)
+            });
             if index == 0 { continue; }
-            let bank = if depth_8 { 0 } else { (entry >> 12) * 16 };
             ScanlinePixel::add_background(pixel, ScanlinePixel {
-                color: self.palette_color(bank + index), priority, layer: bg as u8,
+                color: self.palette_color(index.into()), priority, layer: bg as u8,
                 semi_transparent: false,
             });
         }

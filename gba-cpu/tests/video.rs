@@ -798,3 +798,96 @@ fn tonc_win_demo_moves_the_xray_window_with_the_dpad() {
     assert_eq!(&before[..WIDTH * 3], &after[..WIDTH * 3]);
     println!("透视窗左边界：{left_before} → {left_after}");
 }
+
+fn mode0_latch_bus(bg: u32, depth8: bool, scroll: u16) -> Bus {
+    let mut bus = Bus::new(&[]);
+    bus.write_half(0x0400_0000, 0x0100 << bg).unwrap();
+    bus.write_half(0x0400_0008 + bg * 2, if depth8 { 0x1880 } else { 0x1800 }).unwrap();
+    bus.write_half(0x0400_0010 + bg * 4, scroll).unwrap();
+    bus.write_half(0x0500_0002, 0x001f).unwrap();
+    bus.write_half(0x0500_0004, 0x03e0).unwrap();
+    for i in 0..4 {
+        bus.write_half(0x0600_0000 + i * 2, if depth8 { 0x0101 } else { 0x1111 }).unwrap();
+        bus.write_half(0x0600_0020 + i * 2, 0x2222).unwrap();
+    }
+    bus
+}
+
+#[test]
+fn mode0_latches_map_entries_in_each_background_slot() {
+    for bg in 0..4 {
+        for scroll in [0, 5, 7] {
+            let map = 32 + bg - u32::from(scroll) * 4;
+            for dot in [map - 1, map] {
+                let mut bus = mode0_latch_bus(bg, false, scroll);
+                bus.advance(dot).unwrap();
+                bus.write_half(0x0600_c000, 1).unwrap();
+                bus.advance(1006 - dot).unwrap();
+                let expected = if dot < map { [0, 255, 0] } else { [255, 0, 0] };
+                assert_eq!(bus.scanout_rgb()[..3], expected, "BG{bg} 滚动 {scroll} 第 {dot} 拍");
+                assert_eq!(bus.mode3_rgb()[..3], [0, 255, 0]);
+            }
+        }
+    }
+}
+
+#[test]
+fn mode0_latches_each_tile_halfword_separately() {
+    for (depth8, count, stride, replacement) in [(false, 2, 16, 0x2222), (true, 4, 8, 0x0202)] {
+        for i in 0..count {
+            let read = 36 + i * stride;
+            for dot in [read - 1, read] {
+                let mut bus = mode0_latch_bus(0, depth8, 0);
+                bus.advance(dot).unwrap();
+                bus.write_half(0x0600_0000 + i * 2, replacement).unwrap();
+                bus.advance(1006 - dot).unwrap();
+                let x = (i * 8 / count) as usize;
+                let expected = if dot < read { [0, 255, 0] } else { [255, 0, 0] };
+                let frame = bus.scanout_rgb();
+                assert_eq!(frame[x * 3..][..3], expected, "色深标记 {depth8} 第 {dot} 拍");
+                assert_eq!(frame[(x + 8) * 3..][..3], [0, 255, 0]);
+            }
+        }
+    }
+}
+
+#[test]
+fn mode0_flipped_tile_keeps_fetched_data_but_preview_and_next_line_are_live() {
+    let mut bus = mode0_latch_bus(0, false, 0);
+    bus.write_half(0x0600_c000, 0x0c00).unwrap();
+    bus.write_half(0x0600_001e, 0x1200).unwrap();
+    bus.write_half(0x0600_001a, 0x2222).unwrap();
+    bus.advance(36).unwrap();
+    bus.write_half(0x0600_001e, 0x2222).unwrap();
+    bus.advance(970 + 1232).unwrap();
+    assert_eq!(bus.scanout_rgb()[..6], [255, 0, 0, 0, 255, 0]);
+    assert_eq!(bus.mode3_rgb()[..3], [0, 255, 0]);
+    assert_eq!(bus.scanout_rgb()[WIDTH * 3..][..3], [0, 255, 0]);
+}
+
+#[test]
+fn mode0_write_on_hblank_edge_does_not_reuse_the_previous_line() {
+    let mut bus = mode0_latch_bus(0, false, 0);
+    bus.advance(1006).unwrap();
+    bus.write_half(0x0600_0004, 0x2222).unwrap();
+    bus.advance(1232).unwrap();
+    assert_eq!(bus.scanout_rgb()[..3], [255, 0, 0]);
+    assert_eq!(bus.scanout_rgb()[WIDTH * 3..][..3], [0, 255, 0]);
+}
+
+#[test]
+fn mode0_map_and_halfword_writes_straddle_the_first_data_fetch() {
+    let mut bus = mode0_latch_bus(0, false, 0);
+    // 第 32 拍取到图块 0。改地图不影响本次取数，图案在第 36 拍前仍可变。
+    bus.advance(32).unwrap();
+    bus.write_half(0x0600_c000, 1).unwrap();
+    bus.advance(3).unwrap();
+    bus.write_half(0x0600_0000, 0x0010).unwrap();
+    bus.advance(1).unwrap();
+    bus.write_half(0x0600_0000, 0x2222).unwrap();
+    bus.advance(970).unwrap();
+    let frame = bus.scanout_rgb();
+    assert_eq!(frame[..6], [0, 0, 0, 255, 0, 0]); // 透明索引也必须锁存。
+    assert_eq!(frame[4 * 3..][..3], [255, 0, 0]); // 后半块仍取自图块 0。
+    assert_eq!(frame[8 * 3..][..3], [0, 255, 0]); // 下一块重读改写后的图案。
+}
