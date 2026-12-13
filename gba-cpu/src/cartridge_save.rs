@@ -20,8 +20,38 @@ fn has_version_tag(bytes: &[u8], prefix: &[u8]) -> bool {
         .is_some_and(|version| version.iter().all(u8::is_ascii_digit))
 }
 
+// 两个汉化镜像保留了 EEPROM 标签，实际以字节访问 SRAM。
+// 先筛选游戏码和长度，再校验整份镜像，避免影响同码的其他版本。
+fn uses_patched_sram(rom: &[u8]) -> bool {
+    let expected = match (rom.get(0xac..0xb0), rom.len()) {
+        (Some(b"BTAJ"), 8_287_751) => 0x3380_0522, // 铁臂阿童木
+        (Some(b"AZ8P"), 8_388_608) => 0x88c4_d436, // 超级方块战士 II
+        _ => return false,
+    };
+    crc32(rom) == expected
+}
+
+pub(crate) fn crc32(bytes: &[u8]) -> u32 {
+    let mut crc = u32::MAX;
+    for &byte in bytes {
+        crc ^= u32::from(byte);
+        for _ in 0..8 {
+            crc = (crc >> 1) ^ if crc & 1 != 0 { 0xedb8_8320 } else { 0 };
+        }
+    }
+    !crc
+}
+
+#[test]
+fn crc32_matches_standard_check_value() {
+    assert_eq!(crc32(b"123456789"), 0xcbf4_3926);
+}
+
 impl CartridgeSave {
     pub(crate) fn from_rom(rom: &[u8]) -> Self {
+        if uses_patched_sram(rom) {
+            return Self::Sram(vec![0xFF; 32 * 1024].into_boxed_slice());
+        }
         for (index, &byte) in rom.iter().enumerate() {
             let suffix = &rom[index..];
             match byte {
@@ -232,8 +262,9 @@ impl Eeprom {
         if remaining != 1 || self.ready(clock) == 0 { return; }
 
         let (address_bits, writing) = match (self.command.as_slice(), self.command.len()) {
-            ([1, 1, .., 0], 9) => (6, false),
-            ([1, 1, .., 0], 17) => (14, false),
+            // 部分读例程未初始化最后一位。按 DMA 长度结束读命令，写命令仍要求末位为零。
+            ([1, 1, ..], 9) => (6, false),
+            ([1, 1, ..], 17) => (14, false),
             ([1, 0, .., 0], 73) => (6, true),
             ([1, 0, .., 0], 81) => (14, true),
             _ => return,

@@ -136,14 +136,62 @@ fn bits(value: u64, width: u32) -> impl Iterator<Item = u16> {
 }
 
 fn eeprom_command(bus: &mut Bus, addr: u64, width: u32, data: Option<u64>) {
+    send_command(bus, addr, width, data, 0);
+}
+
+fn send_command(bus: &mut Bus, addr: u64, width: u32, data: Option<u64>, last: u16) {
     let mut command = vec![1, u16::from(data.is_none())];
     command.extend(bits(addr, width));
     if let Some(value) = data { command.extend(bits(value, 64)); }
-    command.push(0);
+    command.push(last);
     for (index, &bit) in command.iter().enumerate() {
         bus.write_half(IWRAM + index as u32 * 2, bit).unwrap();
     }
     dma_halfwords(bus, IWRAM, EEPROM, command.len() as u16);
+}
+
+#[test]
+fn eeprom_reads_accept_both_trailing_bits() {
+    for (width, len) in [(6, 512), (14, 8192)] {
+        let mut bus = Bus::from_rom(b"EEPROM_V122".to_vec()).unwrap();
+        let data = 0x0123_4567_89AB_CDEF;
+        eeprom_command(&mut bus, 2, width, Some(data));
+        bus.advance(108_368).unwrap();
+        for last in [1, 0] {
+            send_command(&mut bus, 2, width, None, last);
+            dma_halfwords(&mut bus, EEPROM, IWRAM, 68);
+            let bit = |i| bus.read_half(IWRAM + i * 2u32).unwrap() as u64 & 1;
+            assert!((0u32..4).all(|i| bit(i) == 0));
+            assert_eq!((4u32..68).fold(0, |v, i| v << 1 | bit(i)), data);
+            assert_eq!(bus.save_data().len(), len);
+        }
+    }
+}
+
+#[test]
+fn eeprom_bad_lengths_and_nonzero_write_stop_are_rejected() {
+    let mut bus = Bus::from_rom(b"EEPROM_V122".to_vec()).unwrap();
+    for width in [6, 14] {
+        send_command(&mut bus, 0, width, Some(0), 1);
+        assert_eq!(bus.read_half(EEPROM), Ok(1));
+        assert_eq!(bus.save_data(), &[0xFF; 512]);
+    }
+    for width in [5, 7, 13, 15] {
+        send_command(&mut bus, 0, width, None, 1);
+        dma_halfwords(&mut bus, EEPROM, IWRAM, 68);
+        assert_eq!(bus.read_half(IWRAM), Ok(1));
+    }
+}
+
+#[test]
+fn matching_game_code_and_length_alone_do_not_force_sram() {
+    for (code, len) in [(b"BTAJ", 8_287_751), (b"AZ8P", 8_388_608)] {
+        let mut rom = vec![0; len];
+        rom[0xac..0xb0].copy_from_slice(code);
+        rom[0xc0..0xcb].copy_from_slice(b"EEPROM_V122");
+        let bus = Bus::from_rom(rom).unwrap();
+        assert_eq!(bus.save_data().len(), 512);
+    }
 }
 
 #[test]

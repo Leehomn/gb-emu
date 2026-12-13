@@ -5,6 +5,8 @@ mod cpu_bus;
 #[cfg(any(test, feature = "iwram-write-log"))]
 pub use cpu_bus::{WriteRecord, WriteSource, WRITE_LOG_CAP};
 mod cartridge_save;
+mod handoff;
+pub use handoff::apply_handoff_patch;
 mod rtc;
 mod vfame;
 mod audio;

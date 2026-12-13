@@ -9,16 +9,24 @@ use std::path::{Path, PathBuf};
 
 fn main() -> Result<(), String> {
     let mut paths = std::env::args_os().skip(1);
-    const USAGE: &str = "用法：play_rom [--rtc] [--rom] <游戏.gba> [BIOS.bin]";
+    const USAGE: &str = "用法：play_rom [--rtc] [--compat-handoff] [--rom] <游戏.gba> [BIOS.bin]";
     let mut first = paths.next().ok_or(USAGE)?;
-    let rtc_enabled = first == "--rtc";
-    if rtc_enabled { first = paths.next().ok_or(USAGE)?; }
+    let (mut rtc_enabled, mut compat) = (false, false);
+    while first == "--rtc" || first == "--compat-handoff" {
+        if first == "--rtc" { rtc_enabled = true; } else { compat = true; }
+        first = paths.next().ok_or(USAGE)?;
+    }
     let path = PathBuf::from(if first == "--rom" { paths.next().ok_or(USAGE)? } else { first });
     let bios = paths.next();
     if paths.next().is_some() { return Err(USAGE.into()); }
     let mut rom = Vec::new();
     File::open(&path).map_err(|e| e.to_string())?
         .take(32 * 1024 * 1024 + 1).read_to_end(&mut rom).map_err(|e| e.to_string())?;
+    if compat {
+        if let Some(name) = gba_cpu::apply_handoff_patch(&mut rom) {
+            eprintln!("已应用开场兼容补丁 {name}");
+        }
+    }
     let mut bus = Bus::from_rom(rom).map_err(|e| format!("{e:?}"))?;
     let save = save_path(&path);
     let initial_save = load_save(&mut bus, &save)?;

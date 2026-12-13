@@ -12,6 +12,48 @@ cargo test --offline --locked
 
 程序从卡带窗口 `0x08000000` 取指，`r3` 指向工作内存 `0x02000000`。两次 LDR 读入 r0 和 r1，ADD 写入 r2，STR 把 r2 写到 `0x02000008`。这个演示里的 ARM 指令顺序执行，取指地址每条前进 4 字节。
 
+## 批量启动验收
+
+在本目录运行以下命令。批量脚本从每个 ZIP 读取唯一的非空 .gba 文件，忽略 0 字节占位文件，校验解压结果的长度与 CRC32。空包和含多个非空镜像的包仍报解压失败。脚本也接受独立镜像。并行数默认 1，可用 --jobs 调整。为保留历史截图，每轮使用新的输出目录。
+
+```powershell
+cargo build --release --offline --locked --bin gba-cpu
+python -X utf8 -B ../tools/test_batch_probe_gba.py
+python -X utf8 -B ../tools/batch_probe_gba.py D:/gba-roms-459 --jobs 16 --compare-scanout --out "../target/gba-probe-$(Get-Date -Format yyyyMMdd-HHmmss)"
+```
+
+对《F-Zero 极速传说》TGB 版的已知损坏包，脚本先核对整包 SHA-256，只在内存中去掉 646 个重复块，再核对还原后 ZIP 的 SHA-256。唯一镜像必须为 16 MiB 且 CRC32 等于 B366EE47。原 ZIP 保持原样，其他损坏包不套用此规则。
+
+命令行 `--frames` 默认仍按帧末寄存器和显存即时重绘。附加 `--scanout 逐行.ppm` 可在同一次运行中另存按扫描线绘制的画面，与桌面版和网页版同源。两份文件使用不同的新路径。画面在帧内发生变化时，截图可能不同。
+
+```powershell
+cargo run --offline --locked --release --bin gba-cpu -- --frames 样本.gba 1000 预览.ppm --scanout 逐行.ppm
+```
+
+批量参数 `--compare-scanout` 同时生成即时预览的 `summary.md` 和逐扫描线的 `scanout/summary.md`。两种画面共享模拟运行，各自判定通过与恢复。省略该参数时只生成即时预览。
+
+默认按第 1000 帧统计。退出码为 0、P6 截图有效且至少两色才算通过。仅当任一取图方式在第 1000 帧得到有效单色画面时，脚本从头运行到第 1010、1200、1800、2400 帧，另存带帧号的截图。四次补采都要有效，至少两次多色且第 2400 帧多色，才计入恢复。黑色、白色及其他单色样本共用同一规则。报告分列原成绩与复核后合计，明细的成功列和耗时均对应首次运行。自定义其他帧数时不补采。与旧版三次补采报告对比时，先核对第 1000 帧成绩，再单独核对补采变化。通过只说明出现过多色画面，无法证明全程可玩。
+
+### 可选的汉化开场兼容模式
+
+`--compat-handoff` 默认关闭。只在加载的内存副本中修正已确认的开场交接，原始文件保持不变。正常的游戏存档仍遵循播放器原有的读写规则。此开关适用于桌面播放器、命令行整帧截图和批量验收，网页版不自动启用。
+
+| 版本 | 游戏码 | 字节数 | 整份镜像 CRC32 | 处理方式 |
+|---|---|---:|---|---|
+| 星之卡比 梦之泉 CGP | A7KJ | 8716032 | F1E1DAC9 | 在开场移交控制前关闭 IE，保留原入口 080000C4 |
+| 索尼克战斗 熊组简体 | BSBJ | 16777216 | 4FF5B39D | 开场返回 080000CC，恢复栈和 IRQ 入口初始化 |
+| 索尼克战斗 熊组繁体 | BSBJ | 16777216 | 1A5956B3 | 同上 |
+
+游戏码、长度、CRC32 和原指令都要匹配。未命中时按原样运行。补丁在加载后、构建总线前应用，不改变通用 IRQ、Flash 或内存映射行为。
+
+```powershell
+cargo run --release --offline --locked --example play_rom -- --compat-handoff 样本.gba
+cargo run --release --offline --locked --bin gba-cpu -- --frames 样本.gba 1000 预览.ppm --scanout 逐行.ppm --compat-handoff
+python -X utf8 -B ../tools/batch_probe_gba.py D:/gba-roms-459 --jobs 16 --compare-scanout --compat-handoff --out "../target/gba-probe-$(Get-Date -Format yyyyMMdd-HHmmss)"
+```
+
+批量模式会将启用开关的结果单独放在输出目录的 `compat/` 下。报告列出实际命中数量和卡带名称。第 1000 帧通过和多帧复核恢复仍分列，比较默认成绩时请保持镜像、脚本和取图方式一致。
+
 ## 已实现的范围
 
 - ARM 与 Thumb 指令覆盖算术、逻辑、移位、乘加、访存、块传输与跨模式调用，并处理 CPSR/SPSR 和各模式的独立寄存器。
@@ -47,7 +89,16 @@ python -X utf8 -m http.server 8766 --bind 127.0.0.1 --directory web
 
 选择本地 `.gba` 文件开始运行，按「开启声音」播放。可以通过键盘或屏幕按键操作。需要 BIOS 的卡带可先选择自备的 16 KiB BIOS，再载入卡带。网页在本机执行 ROM，存档按 ROM 内容隔离，刷新后重新选择同一份卡带即可恢复。可手动导出 `.sav`，导入有效存档后会重新启动当前卡带。
 
-桌面版在 ROM 旁读取 `游戏.gba.sav`。关窗、按 Esc 或模拟器报告运行错误时，若存档有变化，会先写临时文件再替换旧存档。Flash 和 EEPROM 根据 ROM 内的常见存档库标识识别。缺少标识时沿用 SRAM。Flash 模拟两种 Macronix 容量，字节编程和擦除期间可轮询 DQ7 忙碌状态。桌面版已接入画面、按键、存档和立体声播放（cpal 音频输出，无音频设备时静音运行）。
+桌面版在 ROM 旁读取 `游戏.gba.sav`。关窗、按 Esc 或模拟器报告运行错误时，若存档有变化，会先写临时文件再替换旧存档。普通卡带按 ROM 内的存档库标识识别。缺少标识时默认不提供存档空间。Flash 模拟两种 Macronix 容量，字节编程和擦除期间可轮询 DQ7 忙碌状态。桌面版已接入画面、按键、存档和立体声播放（cpal 音频输出，无音频设备时静音运行）。
+
+EEPROM 的 DMA3 读命令按 9 或 17 个半字结束，末位允许为 0 或 1。写命令仍要求末位为 0。下列镜像使用 SRAM 驱动却保留了 EEPROM 标识。只有游戏码、字节数和整份 ROM 的 CRC32 都匹配时才使用 32 KiB SRAM。
+
+| 镜像 | 游戏码 | 字节数 | CRC32 |
+|---|---|---:|---|
+| 铁臂阿童木 | BTAJ | 8287751 | 33800522 |
+| 超级方块战士 II | AZ8P | 8388608 | 88C4D436 |
+
+旧存档容量不匹配时不自动转换。桌面版拒绝载入并提示容量错误，网页版保护原有浏览器存档。自制网页测试 ROM 和显存等待点测试 ROM 在测试内存中声明 SRAM，磁盘上的测试镜像保持原样。
 
 安装 Playwright 及其 Chromium 后，可运行 `node tests/web_player.cjs`。测试使用自制 ROM 验证画面、按键、非静音采样、导出和刷新后恢复。
 

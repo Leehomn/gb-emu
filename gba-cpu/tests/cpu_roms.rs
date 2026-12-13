@@ -234,7 +234,9 @@ fn vram_stall_positions(keys: &[u16]) -> Vec<i32> {
 }
 
 fn start_video_timing_rom(keys: &[u16]) -> (Cpu, Bus) {
-    let rom = std::fs::read("target/ppu-ram-access-timing.gba").expect("显存测试 ROM 缺失，见 README");
+    let mut rom = std::fs::read("target/ppu-ram-access-timing.gba").expect("显存测试 ROM 缺失，见 README");
+    // 测试程序用 SRAM 输出等待点，但镜像无存档标签。只在内存副本声明。
+    rom.extend_from_slice(b"SRAM_V113");
     let bios = std::fs::read("target/cult-gba-bios.bin").expect("开源替代 BIOS 缺失，见 README");
     let mut bus = Bus::from_rom(rom).unwrap();
     bus.load_bios(bios).unwrap();

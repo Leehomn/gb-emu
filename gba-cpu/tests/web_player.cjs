@@ -52,7 +52,9 @@ function testRom() {
   }
   const rom = Buffer.alloc(words.length * 4);
   words.forEach((word, i) => rom.writeUInt32LE(word >>> 0, 4 * i));
-  return { name: "整机测试.gba", mimeType: "application/octet-stream", buffer: rom };
+  // 自制测试程序读写 0x0E000000，显式标注需要 SRAM。
+  const image = Buffer.concat([rom, Buffer.from("SRAM_V113")]);
+  return { name: "整机测试.gba", mimeType: "application/octet-stream", buffer: image };
 }
 
 async function run() {
