@@ -11,7 +11,7 @@ const IF: u32 = 0x0400_0202;
 fn gp_pin_masks_and_inactive_si_controllers() {
     let mut b = Bus::new(&[]);
     for (write, read) in [
-        (0xffff, 0xc1f0),
+        (0xffff, 0xc1fc),
         (0xbfff, 0x81ff),
         (0x80f0, 0x80f0),
         (0x805f, 0x8055),
@@ -131,7 +131,9 @@ fn uart_to_normal_starts_a_fresh_word() {
     b.advance(146).unwrap();
     b.write_half(IF, 128).unwrap();
     b.write_half(CNT, 0x5083).unwrap();
-    b.advance(32 * 8).unwrap();
+    b.advance(32 * 8 + 1).unwrap();
+    assert_eq!(b.read_half(IF), Ok(0));
+    b.advance(1).unwrap();
     assert_eq!(b.read_half(IF), Ok(128));
     assert_eq!(b.read_half(CNT), Ok(0x5003));
 }

@@ -349,9 +349,9 @@ pub(crate) struct Hardware {
     pub(crate) sio_peer: Option<Box<dyn crate::SioPeer>>,
     link: Option<crate::link::LinkPort>,
     multi_send: u16,
-    multi_error: bool,
     sio_data: u32,
     sio_byte: u8,
+    sio_high: u8, // 发送寄存器高字节可读写，普通 8 位传输只移低字节。
     sio_control: u16,
     pub(crate) rcnt: u16,
     joy_control: u8,
@@ -478,7 +478,7 @@ impl Hardware {
             0x0400_0088 => self.bias_control(),
             0x0400_0120..=0x0400_0126 if self.multiplayer() => {
                 let slot = ((addr - 0x0400_0120) / 2) as usize;
-                self.link.as_ref().map_or(0xffff, |port| port.received(slot))
+                self.link.as_ref().map_or(0, |port| port.received(slot))
             }
             0x0400_0128 if self.uart() => self.sio_control | self.uart_status(),
             0x0400_012A if self.uart() => {
@@ -491,15 +491,22 @@ impl Hardware {
                     u16::from(byte.unwrap_or(0))
                 }
             }
-            0x0400_0128 if self.multiplayer() => self.sio_control & 0x6f03
-                | self.link.as_ref().map_or(u16::from(self.multi_error) << 6, |port| port.status()),
+            0x0400_0128 if self.multiplayer() => match &self.link {
+                Some(port) => (self.sio_control & 0x6f03) | port.status(),
+                None => self.sio_control | 0x0c,
+            },
             0x0400_012A if self.multiplayer() => self.multi_send,
+            0x0400_0120..=0x0400_0123 if !self.normal_32() => 0,
+            0x0400_0124..=0x0400_0126 => 0,
             0x0400_0120 => self.sio_data as u16,
             0x0400_0122 => (self.sio_data >> 16) as u16,
             0x0400_0128 => {
                 // The loopback cable connects the outgoing SO level to SI.
                 let si = if self.sio_bits_left == 0 || self.sio_control & 1 == 0 {
                     (self.sio_control >> 3) & 1
+                } else if self.sio_peer.is_none() {
+                    // 无对端时输入脚上拉，数据通路仍按本地回环移位。
+                    1
                 } else if self.sio_control & 0x1000 != 0 {
                     (self.sio_data >> 31) as u16
                 } else {
@@ -507,21 +514,23 @@ impl Hardware {
                 };
                 self.sio_control | (si << 2)
             }
-            0x0400_012A => u16::from(self.sio_byte),
-            // Pin levels (bits 0–3) read zero until the link layer supplies them.
-            // Bit 15 selects GP/JOY outside SIO; only its stored value is modeled.
+            0x0400_012A => u16::from_le_bytes([self.sio_byte, self.sio_high]),
             0x0400_0134 if self.general_purpose() => {
                 let outputs = self.rcnt >> 4 & 15;
                 let si = u16::from(self.sio_peer.is_some() && self.gp_si) << 2;
                 (self.rcnt & 0x81f0) | (self.rcnt & outputs) | (si & !outputs)
             }
-            0x0400_0134 => self.rcnt & 0xC1F0,
-            0x0400_0140 if self.joy_bus() => u16::from(self.joy_control),
-            0x0400_0150..=0x0400_0156 if self.joy_bus() => {
+            0x0400_0134 => {
+                let pins = if self.joy_bus() { 0xc } else if self.multiplayer() || self.uart() { 0xf } else { 5 };
+                (self.rcnt & 0xc1f0) | pins
+            }
+            0x0400_0140 => u16::from(self.joy_control),
+            0x0400_0150..=0x0400_0152 if self.joy_bus() => {
                 let offset = (addr - 0x0400_0150) as usize;
-                if offset < 4 { self.joy_status.fetch_and(!2, Ordering::Relaxed); }
+                self.joy_status.fetch_and(!2, Ordering::Relaxed);
                 u16::from_le_bytes([self.joy_data[offset], self.joy_data[offset + 1]])
             }
+            0x0400_0150..=0x0400_0156 => 0,
             0x0400_0158 if self.joy_bus() => u16::from(self.joy_status.load(Ordering::Relaxed)),
             0x0400_0132 => self.key_control,
             0x0400_0200 => self.enable,
@@ -612,7 +621,8 @@ impl Hardware {
                     if fifo.len() < 32 { fifo.push_back(byte as i8); }
                 }
             }
-            0x0400_0120..=0x0400_0126 if self.multiplayer() => {}
+            0x0400_0120..=0x0400_0123 if !self.normal_32() => {}
+            0x0400_0124..=0x0400_0126 => {}
             0x0400_012A if self.multiplayer() => {
                 self.multi_send = value;
                 self.configure_link(false);
@@ -624,13 +634,14 @@ impl Hardware {
                 if self.sio_control & 0x0400 != 0 { self.enqueue_uart(value as u8); }
                 else { self.uart_state.pending = Some(value as u8); }
             }
-            0x0400_012A => self.sio_byte = value as u8,
-            0x0400_0140 if self.joy_bus() => {
+            0x0400_012A => [self.sio_byte, self.sio_high] = value.to_le_bytes(),
+            0x0400_0140 => {
                 self.joy_control = (self.joy_control & 7 & !(value as u8)) | (value as u8 & 0x40);
             }
-            0x0400_0150..=0x0400_0156 if self.joy_bus() => {
+            0x0400_0154..=0x0400_0156 if self.joy_bus() => {
                 self.write_joy_data(addr, &value.to_le_bytes());
             }
+            0x0400_0150..=0x0400_0156 => {}
             0x0400_0158 if self.joy_bus() => {}
             0x0400_0134 => self.write_rcnt(value),
             0x0400_0132 => self.key_control = value & 0xC3FF,
@@ -831,6 +842,10 @@ impl Hardware {
         }
     }
 
+    fn normal_32(&self) -> bool {
+        self.rcnt & 0x8000 == 0 && self.sio_control & 0x3000 == 0x1000
+    }
+
     fn sio_period(&self) -> u8 {
         if self.sio_control & 2 == 0 { 64 } else { 8 }
     }
@@ -860,10 +875,9 @@ impl Hardware {
             return;
         }
         if self.multiplayer() {
-            self.sio_control &= 0x6f03;
+            self.sio_control &= 0x6f83;
             self.sio_bits_left = 0;
             let start = value & 0x80 != 0;
-            self.multi_error = self.link.is_none() && start;
             self.configure_link(start);
             return;
         }
@@ -873,7 +887,8 @@ impl Hardware {
             self.sio_bits_left = 0;
         } else if (previous ^ value) & 0x3081 != 0 {
             self.sio_bits_left = if value & 0x1000 == 0 { 8 } else { 32 };
-            self.sio_divider = self.sio_period();
+            // 内部时钟首次移位前有两拍启动时间，后续位沿用原周期。
+            self.sio_divider = self.sio_period() + 2;
         }
     }
 

@@ -140,6 +140,8 @@ cargo run --release --offline --locked -- --rom target/jsmolka/thumb.gba 204000 
 | 长乘法 | Cult-of-GBA | 72/72 |
 | BIOS 数学 | emibios 0.2.2 | 615/615 |
 | DMA | Cult-of-GBA | 1244/1244 |
+| 串口寄存器读写 | Cult-of-GBA、emibios 0.2.2 各自验证 | 90/90 |
+| 串口时序 | Cult-of-GBA、emibios 0.2.2 各自验证 | 4/4 |
 | 其他边界 | Cult-of-GBA | 12/12 |
 
 四个定时器共用系统分频，启停不会重置分频相位。当前分别建模运行中的 IRQ 请求、HALT 唤醒与 IME 传播延迟。 [定时器硬件笔记](https://nba-emu.github.io/hw-docs/timers.html) · [IRQ 传播参考](https://github.com/nba-emu/NanoBoyAdvance/blob/master/src/nba/src/hw/irq/irq.cc)
@@ -165,15 +167,19 @@ cargo run --release --offline --locked --example play_rom -- game.gba bios.bin
 
 该入口在内存中生成 16 KiB 的 ARM 镜像，经 `Bus::load_bios` 安装。复位、SWI 和 IRQ 通过镜像向量取指。只有内置镜像在 SVC 模式下执行到 0x100 的指定指令时才转入原有 Rust 服务。镜像不含零售 BIOS 内容，服务覆盖和时序仍受 HLE 限制。
 
-`tests/builtin_bios.rs` 验证复位、ARM 和 Thumb 调用、中断、受保护读取、等待恢复、软复位和外部镜像隔离。备好 mGBA 套件后，可用 `cargo test --release --test cpu_roms builtin_bios_matches_direct_hle_scores -- --ignored --nocapture` 对照两条 HLE 路径。
+`tests/builtin_bios.rs` 验证复位、ARM 和 Thumb 调用、中断、受保护读取、等待恢复、软复位和外部镜像隔离。备好 mGBA 套件后，可执行以下命令对照两条 HLE 路径。
 
-| mGBA 分组 | 直接 HLE | 内置试验镜像 | 外部 emibios 0.2.2 |
-|---|---:|---:|---:|
-| 内存 | 1552/1552 | 1552/1552 | 1552/1552 |
-| BIOS 数学 | 615/615 | 615/615 | 615/615 |
-| 时序 | 2020/2020 | 2020/2020 | 2020/2020 |
+```powershell
+cargo test --release --offline --locked --test cpu_roms hle_ -- --ignored --nocapture
+```
 
-三组测试均要求直接 HLE 和内置镜像达到满分，外部双 BIOS 分组仍按各自的满分门槛验收。内置入口保持试验性质。本次额外对照中，两条 HLE 路径在定时器计数和其他边界分组分别为 720/936、6/12，与修复前一致。这两组的外部基线使用 Cult-of-GBA。
+直接 HLE 和内置试验镜像各自要求上表 13 个分组全部满分，每条路径合计 6998/6998。外部 BIOS 单独验收。内置入口仍属试验功能，测试成绩仅说明这些用例通过。
+
+#### 等待服务与串口
+
+- `Halt`（SWI 02）在唤醒后计入服务返回和流水线重填。IME 关闭时也能唤醒。发生 IRQ 时扣除调用处已经多花的取指周期。`IntrWait` 和 `VBlankIntrWait`（SWI 04、05）按 Cult-of-GBA 的标志复查与返回路径计时，扣除 HLE 重做分派和访问总线的耗时。直接写 HALTCNT 和外部 BIOS 保持独立。
+- 普通串口内部时钟启动后，首位在第 10 或 66 拍移出，之后每 8 或 64 拍移一位。普通 8 位传输保留发送寄存器高字节。32 位数据仅在对应模式可见。未接线时，多人接收槽读零。已接线时由链路提供各槽状态。
+- JOYCNT 跨模式可访问。JOY 模式下，主机写入的数据经 JOY_RECV 读取，本地写 JOY_TRANS 后由主机命令取走，本地读取发送寄存器返回零。寄存器和命令测试未覆盖真实 GameCube 链路的物理时序。
 
 #### 数学服务与执行周期
 

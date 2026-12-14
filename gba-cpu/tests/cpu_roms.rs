@@ -314,6 +314,10 @@ fn mgba_peripheral_and_edge_case_scores() {
         (3, "Timer count-up tests", CULT_BIOS, 936, 936),
         (4, "Timer IRQ tests", CULT_BIOS, 90, 90),
         (9, "DMA tests", CULT_BIOS, 1244, 1244),
+        (10, "SIO register R/W test", CULT_BIOS, 90, 90),
+        (11, "SIO timing tests", CULT_BIOS, 4, 4),
+        (10, "SIO register R/W test", EMI_BIOS, 90, 90),
+        (11, "SIO timing tests", EMI_BIOS, 4, 4),
         (12, "Misc. edge case tests", CULT_BIOS, 12, 12),
     ] {
         let (passes, total) = suite_result(index, name, bios_path);
@@ -328,13 +332,84 @@ fn mgba_peripheral_and_edge_case_scores() {
 fn builtin_bios_matches_direct_hle_scores() {
     for (index, name, total) in [
         (0, "Memory tests", 1552),
-        (8, "BIOS math tests", 615),
+        (1, "I/O read tests", 130),
         (2, "Timing tests", 2020),
+        (4, "Timer IRQ tests", 90),
+        (5, "Shifter tests", 140),
+        (6, "Carry tests", 93),
+        (7, "Multiply long tests", 72),
+        (8, "BIOS math tests", 615),
+        (9, "DMA tests", 1244),
     ] {
-        let direct = run_suite(index, name, Boot::Direct);
-        let builtin = run_suite(index, name, Boot::Builtin);
-        println!("{name}：直接 HLE {}/{total}，内置实验镜像 {}/{total}", direct.0, builtin.0);
-        assert_eq!(direct, (total, total), "直启 HLE 的 {name} 未满分");
-        assert_eq!(builtin, direct, "{name} 两条 HLE 路径出现差异");
+        check_hle_score(index, name, total);
+    }
+}
+
+#[test]
+#[ignore = "需公开 mGBA 测试 ROM，见 README"]
+fn hle_wait_and_serial_scores() {
+    for (index, name, total) in [
+        (3, "Timer count-up tests", 936),
+        (12, "Misc. edge case tests", 12),
+        (10, "SIO register R/W test", 90),
+        (11, "SIO timing tests", 4),
+    ] {
+        check_hle_score(index, name, total);
+    }
+}
+
+fn check_hle_score(index: usize, name: &str, total: u32) {
+    let direct = run_suite(index, name, Boot::Direct);
+    let builtin = run_suite(index, name, Boot::Builtin);
+    println!("{name}：直接 HLE {}/{total}，内置实验镜像 {}/{total}", direct.0, builtin.0);
+    assert_eq!(direct, (total, total), "直启 HLE 的 {name} 未满分");
+    assert_eq!(builtin, direct, "{name} 两条 HLE 路径出现差异");
+}
+
+#[test]
+fn halt_accounts_for_the_callers_bus_with_and_without_irq() {
+    // 对照 Cult-of-GBA。从按键唤醒请求计到返回后第一条 mov 执行完毕。
+    for (origin, waitcnt, masked, enabled) in [
+        (0x0300_0000, 0, 28, 62),
+        (0x0200_0000, 0, 43, 77),
+        (gba_cpu::ROM_START, 0, 45, 79),
+        (gba_cpu::ROM_START, 0x4317, 39, 73),
+    ] {
+        for builtin in [false, true] {
+            for (ime, expected) in [(0, masked), (1, enabled)] {
+                let code = [0xef02_0000, 0xe3a0_4042, 0xeaff_fffe, 0];
+                let mut bus = Bus::new(&code);
+                if builtin { bus.load_builtin_bios().unwrap(); }
+                if origin != gba_cpu::ROM_START {
+                    for (i, word) in code.into_iter().enumerate() {
+                        bus.write_word(origin + 4 * i as u32, word).unwrap();
+                    }
+                }
+                let mut cpu = Cpu::new();
+                cpu.regs[15] = origin;
+                bus.write_half(0x0400_0204, waitcnt).unwrap();
+                bus.write_half(0x0400_0200, 1 << 12).unwrap();
+                bus.write_half(0x0400_0208, ime).unwrap();
+                bus.write_half(0x0400_0132, 0x4001).unwrap();
+                bus.write_word(0x0300_7ffc, 0x0300_1000).unwrap();
+                bus.write_word(0x0300_1000, 0xe12f_ff1e).unwrap(); // bx lr
+                for _ in 0..16 { cpu.step(&mut bus).unwrap(); }
+                assert_eq!(cpu.regs[4], 0);
+                bus.write_half(0x0400_0102, 128).unwrap();
+                bus.set_keys(1);
+                let mut entered_irq = false;
+                for _ in 0..64 {
+                    cpu.step(&mut bus).unwrap();
+                    if cpu.pc() == 0x18 {
+                        entered_irq = true;
+                        bus.write_half(0x0400_0202, 1 << 12).unwrap();
+                    }
+                    if cpu.regs[4] == 0x42 { break; }
+                }
+                assert_eq!((cpu.regs[4], entered_irq), (0x42, ime == 1));
+                assert_eq!(bus.read_half(0x0400_0100), Ok(expected),
+                    "调用地址 {origin:08x} WAITCNT={waitcnt:04x} IME={ime} 内置={builtin}");
+            }
+        }
     }
 }

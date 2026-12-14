@@ -3,6 +3,7 @@ use crate::{Bus, Cpu, Fault};
 use crate::cpu_bus::CpuBus;
 
 pub(crate) const DISPATCH: u32 = 0x100;
+pub(crate) const IRQ_RETURN: u32 = 0x13c;
 pub(crate) const BRIDGE: u32 = 0xe7f0_00f0;
 
 pub(crate) fn irq_word(address: u32) -> Option<u32> {
@@ -13,7 +14,7 @@ pub(crate) fn irq_word(address: u32) -> Option<u32> {
         0x130 => 0xe28f_e000,
         0x134 => 0xe510_f004, // 从 0x03fffffc 读取当前中断入口
         0x138 => 0xe8bd_500f,
-        0x13c => 0xe25e_f004, // 恢复 CPSR 并返回
+        IRQ_RETURN => 0xe25e_f004, // 恢复 CPSR 并返回
         0x144 => 0xe55e_c002,
         _ => return None,
     })

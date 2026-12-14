@@ -13,7 +13,9 @@ fn peer_replaces_loopback_at_each_clock_edge() {
     bus.set_sio_peer(Some(Box::new(Inverter)));
     bus.write_byte(0x0400_012a, 0x81).unwrap();
     bus.write_half(0x0400_0128, 0x83).unwrap();
-    bus.advance(8).unwrap();
+    bus.advance(9).unwrap();
+    assert_eq!(bus.read_byte(0x0400_012a), Ok(0x81));
+    bus.advance(1).unwrap();
     assert_eq!(bus.read_byte(0x0400_012a), Ok(2));
     bus.advance(56).unwrap();
     assert_eq!(bus.read_byte(0x0400_012a), Ok(0x7e));
@@ -60,18 +62,21 @@ fn stations(n: usize) -> Vec<Bus> {
 #[test]
 fn mode_select_banks_data_and_protects_receive_slots() {
     let mut bus = Bus::new(&[]);
+    bus.write_half(CNT, 0x1000).unwrap();
     bus.write_word(SLOT, 0xaabbccdd).unwrap();
     bus.write_half(SEND, 0x42).unwrap();
     bus.write_half(CNT, 0x2000).unwrap();
     bus.write_half(RCNT, 0x4000).unwrap();
     bus.write_half(SEND, 0x9876).unwrap();
     bus.write_word(SLOT, 0).unwrap();
-    assert_eq!(bus.read_word(SLOT), Ok(u32::MAX));
+    assert_eq!(bus.read_word(SLOT), Ok(0));
     bus.write_byte(RCNT + 1, 0x80).unwrap();
-    assert_eq!(bus.read_word(SLOT), Ok(0xaabbccdd));
+    assert_eq!(bus.read_word(SLOT), Ok(0));
     assert_eq!(bus.read_half(SEND), Ok(0x42));
     bus.write_half(RCNT, 0).unwrap();
     assert_eq!(bus.read_half(SEND), Ok(0x9876));
+    bus.write_half(CNT, 0x1000).unwrap();
+    assert_eq!(bus.read_word(SLOT), Ok(0xaabbccdd));
     bus.write_half(CNT, 0x3000).unwrap();
     assert_eq!(bus.read_half(SEND), Ok(0x42));
 }

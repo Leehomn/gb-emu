@@ -154,6 +154,7 @@ pub struct Bus {
     bios_latch: u32,
     gamepak_prefetch: cpu_bus::GamePakPrefetch,
     bios_wait: Option<cpu_bus::IntrWait>,
+    bios_wake: Option<cpu_bus::BiosWake>,
     #[cfg(any(test, feature = "iwram-write-log"))]
     write_log: Option<Box<cpu_bus::WriteLog>>,
     iwram: Box<[u8]>,
@@ -246,6 +247,7 @@ impl Bus {
             builtin_bios: false,
             bios_latch: 0,
             bios_wait: None,
+            bios_wake: None,
             gamepak_prefetch: cpu_bus::GamePakPrefetch::default(),
             #[cfg(any(test, feature = "iwram-write-log"))]
             write_log: None,
@@ -569,9 +571,10 @@ impl Bus {
             0x0400_0202..=0x0400_0203 => {
                 self.hw.write(0x0400_0202, u16::from(value) << ((addr & 1) * 8));
             }
-            0x0400_0140 if self.hw.joy_bus() => { self.hw.write(addr, u16::from(value)); }
-            0x0400_0141 | 0x0400_0158..=0x0400_0159 if self.hw.joy_bus() => {}
-            0x0400_0150..=0x0400_0157 if self.hw.joy_bus() => self.hw.write_joy_data(addr, &[value]),
+            0x0400_0140 => { self.hw.write(addr, u16::from(value)); }
+            0x0400_0141 | 0x0400_0150..=0x0400_0153 => {}
+            0x0400_0158..=0x0400_0159 if self.hw.joy_bus() => {}
+            0x0400_0154..=0x0400_0157 if self.hw.joy_bus() => self.hw.write_joy_data(addr, &[value]),
             0x0400_012A if self.hw.uart() => { self.hw.write(addr, u16::from(value)); }
             0x0400_012B if self.hw.uart() => {}
             0x0400_0124..=0x0400_0127 if self.hw.multiplayer() => {}
@@ -1310,14 +1313,29 @@ impl Cpu {
         }
         let pc = self.pc();
         let width = self.instruction_width();
-        let pipeline = self.pipeline.filter(|pipe| pipe.pc == pc && pipe.width == width);
+        let mut pipeline = self.pipeline.filter(|pipe| pipe.pc == pc && pipe.width == width);
         if !self.irq_masked && bus.hw.irq_pending() {
             // 异常前还有一次取指。上一条指令访问数据后，这次取指失去顺序访问状态。
             let sequential = pipeline.is_none_or(|pipe| pipe.next_fetch_sequential);
+            let start = bus.hw.clock();
             bus.clock_irq_fetch(pc.wrapping_add(2 * width), width, sequential)?;
+            if matches!(bus.bios_wake, Some(cpu_bus::BiosWake::Sleeping)) {
+                bus.bios_wake = Some(cpu_bus::BiosWake::InIrq {
+                    resume: pc,
+                    fetch_extra: bus.hw.clock().wrapping_sub(start).saturating_sub(1),
+                });
+            }
             self.regs[15] = self.enter_exception(0x12, 0x18, pc.wrapping_add(4));
             self.pipeline = Some(bus.refill_pipeline(self.pc(), 4)?);
             return Ok(());
+        }
+        // IME 或 CPSR 屏蔽 IRQ 时，唤醒后不会经过中断返回指令。
+        if matches!(bus.bios_wake, Some(cpu_bus::BiosWake::Sleeping)) {
+            bus.bios_wake = None;
+            if bus.bios_wait.is_none() {
+                bus.advance(cpu_bus::HALT_LEAVE)?;
+                pipeline = Some(bus.refill_pipeline(pc, width)?);
+            }
         }
         let pipeline = match pipeline {
             Some(pipeline) => pipeline,
@@ -1350,6 +1368,7 @@ impl Cpu {
             result => result?,
         };
         self.pipeline = Some(memory.finish(next, self.instruction_width())?);
+        if bus.bios_wake.is_some() { bus.finish_bios_wake(pc, next)?; }
         self.regs[15] = next;
         Ok(())
     }

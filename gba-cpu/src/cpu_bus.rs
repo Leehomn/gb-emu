@@ -1,5 +1,36 @@
 use crate::{Bus, Fault};
 
+// 只记录 HLE 等待服务发起的休眠。普通 HALTCNT 写入和外部 BIOS 不经过这里。
+#[derive(Clone, Copy)]
+pub(crate) enum BiosWake {
+    Sleeping,
+    InIrq { resume: u32, fetch_extra: u64 },
+    Replaying { start: u64 },
+}
+
+impl Bus {
+    pub(crate) fn finish_bios_wake(&mut self, pc: u32, next: u32) -> Result<(), Fault> {
+        match self.bios_wake {
+            Some(BiosWake::InIrq { resume, fetch_extra })
+                if pc == crate::builtin_bios::IRQ_RETURN && next == resume => {
+                // IntrWait 回到调用处重跑 SWI。异常前丢弃的取指在 BIOS 内只占一拍。
+                let start = self.hw.clock().wrapping_sub(fetch_extra);
+                self.bios_wake = Some(BiosWake::Replaying { start });
+            }
+            Some(BiosWake::Replaying { start }) if self.bios_wait.is_none() => {
+                // 对照 Cult-of-GBA 的成功唤醒路径，复查标志和出栈共 22 拍。
+                // 扣除两种入口已经执行的分派、访存和重填，不计入 IRQ 回调的耗时。
+                let budget = u64::from(22 + SWI_LEAVE + 2);
+                let elapsed = self.hw.clock().wrapping_sub(start);
+                self.bios_wake = None;
+                self.advance(budget.saturating_sub(elapsed) as u32)?;
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+}
+
 #[derive(Clone, Copy)]
 pub(crate) struct IntrWait {
     mask: u16,
@@ -303,6 +334,7 @@ impl<'a> CpuBus<'a> {
             1 => self.register_ram_reset(args[0]),
             2 | 3 => {
                 self.fetch(true)?;
+                if service == 2 { self.bus.bios_wake = Some(BiosWake::Sleeping); }
                 self.bus.hw.set_power(if service == 2 { 0 } else { 0x80 });
             }
             4 | 5 => {
@@ -330,6 +362,7 @@ impl<'a> CpuBus<'a> {
                     args[12] = 0x0400_0000;
                     cpu.irq_masked = false;
                     self.bus.bios_wait = Some(wait);
+                    self.bus.bios_wake = Some(BiosWake::Sleeping);
                     self.bus.hw.set_power(0);
                     self.swi_target = Some(self.jump(self.pc));
                 } else {
@@ -687,6 +720,17 @@ impl<'a> CpuBus<'a> {
         self.fetch(true)?;
         if self.read_data { self.idle(1)?; }
         if self.jumped || width != self.width || next != self.pc.wrapping_add(width) {
+            if self.pc == crate::builtin_bios::IRQ_RETURN && self.bus.bios_wait.is_none() {
+                if let Some(BiosWake::InIrq { resume, fetch_extra }) = self.bus.bios_wake {
+                    if resume == next {
+                        // Halt 从 IRQ 回到 BIOS 再返回调用者。先计现场恢复，再重填调用处，
+                        // 否则恢复期间会提前预取卡带。扣除异常前额外的取指等待。
+                        self.bus.bios_wake = None;
+                        let budget = u64::from(HALT_LEAVE + 2);
+                        self.bus.advance(budget.saturating_sub(fetch_extra) as u32)?;
+                    }
+                }
+            }
             self.bus.refill_pipeline(next, width)
         } else {
             Ok(Pipeline {
@@ -852,6 +896,8 @@ fn bios_sine(angle: u8) -> i32 {
 // 分派前的保存与查表共 21 拍，返回时恢复寄存器和状态共 16 拍。
 const SWI_ENTER: u32 = 21;
 const SWI_LEAVE: u32 = 16;
+// Halt 的 bx lr 和服务返回，调用处流水线重填另计。
+pub(crate) const HALT_LEAVE: u32 = 3 + SWI_LEAVE;
 
 // 先把除数移到最高商位，再逐位试减。每多一位，归一化和试减各增加 6、7 拍。
 // 首次试减后余量大于等于 2 时，进入较长的分支。
