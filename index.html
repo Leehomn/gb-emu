@@ -199,7 +199,7 @@ code{font-family:var(--font-pixel);letter-spacing:.04em;}
 .hero{padding:92px 0 104px;}
 .hero-grid{display:grid;grid-template-columns:1.08fr .92fr;gap:56px;align-items:center;}
 .hero-copy{min-width:0;}
-.hero h1{font-size:clamp(30px,4.6vw,50px);line-height:1.28;margin:0 0 22px;}
+.hero h1{font-size:clamp(30px,4.6vw,50px);line-height:1.28;margin:0 0 22px;text-wrap:balance;}
 @supports ((-webkit-background-clip:text) or (background-clip:text)){
   .hero h1{
     background:linear-gradient(96deg,var(--accent) 4%,var(--neon-vio) 46%,var(--neon-mag) 88%);
@@ -208,6 +208,7 @@ code{font-family:var(--font-pixel);letter-spacing:.04em;}
     filter:drop-shadow(0 0 16px rgba(178,107,255,.3));
   }
 }
+.hero h1 .nw{white-space:nowrap;}
 .hero-sub{color:var(--muted);font-size:16.5px;line-height:1.85;max-width:36em;margin:0 0 6px;}
 .hero-sub b{color:var(--accent);font-weight:700;}
 .hero-cta{display:flex;flex-wrap:wrap;gap:18px;margin-top:32px;}
@@ -401,6 +402,10 @@ code{font-family:var(--font-pixel);letter-spacing:.04em;}
 }
 .rom-row:hover{background:rgba(15,56,15,.5);transform:translateX(2px);}
 .rom-row .rom-arrow{font-size:8px;}
+/* 像素字体没有中文字形，中文会掉到回退字体并缩成 7px：单独给中文指定正文字体与可读字号 */
+.rom-row .cjk{font-family:var(--font-body);font-size:12px;font-weight:700;letter-spacing:.02em;line-height:1.3;}
+/* GB/GBC 目录有 6 行，10:9 的屏幕放不下，最后一行「载入 ROM」会被截掉：目录屏幕改为自适应高度 */
+.handheld:not(.handheld-gba) .handheld-screen{aspect-ratio:auto;min-height:300px;}
 .rom-row.rom-load{
   border-style:dashed;color:rgba(8,24,32,.75);
   justify-content:center;margin-top:auto;
@@ -583,6 +588,155 @@ body::before{z-index:3;opacity:.17;}body::after{z-index:1;opacity:.06;}
 @media(prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important;}.tech-card:hover{transform:none;}}
 @media print{#matrix-bg{display:none;}}
 
+
+/* ============================================================
+   13. 赛博街机改版：首屏 + 成绩 HUD + 游玩区（覆盖在以上规则之后）
+   ============================================================ */
+:root{--neon-yel:#f6ff00;}
+html.no-crt body::before{display:none;}
+
+/* —— 首屏 —— */
+.hero{position:relative;overflow:hidden;padding:84px 0 170px;}
+.hero-grid{position:relative;z-index:1;}
+.hero-floor{position:absolute;left:0;right:0;bottom:0;height:260px;perspective:420px;overflow:hidden;pointer-events:none;z-index:0;}
+.hero-floor::after{content:"";position:absolute;left:0;right:0;top:60px;height:2px;
+  background:linear-gradient(90deg,transparent,var(--neon-mag),var(--accent),transparent);
+  box-shadow:0 0 24px 4px rgba(255,46,166,.4);}
+.hero-floor i{position:absolute;left:-30%;right:-30%;top:0;height:520px;
+  transform:rotateX(68deg);transform-origin:50% 0;opacity:.6;
+  background-image:linear-gradient(rgba(255,46,166,.67) 2px,transparent 2px),linear-gradient(90deg,rgba(0,240,255,.67) 2px,transparent 2px);
+  background-size:56px 56px;
+  -webkit-mask-image:linear-gradient(to bottom,transparent,#000 40%);mask-image:linear-gradient(to bottom,transparent,#000 40%);
+  animation:floor-move 2.4s linear infinite;}
+@keyframes floor-move{to{background-position:0 56px;}}
+
+.hero-copy{border-left-color:var(--neon-mag);}
+.hero h1{
+  font-size:clamp(30px,4.2vw,58px);line-height:1.16;font-weight:900;letter-spacing:-.01em;
+  background:none;filter:none;-webkit-background-clip:border-box;background-clip:border-box;
+  color:#f4f2ff;text-shadow:2px 0 var(--neon-mag),-2px 0 var(--accent);
+  animation:h1-glitch 5s infinite;
+}
+.hero h1 .grad{
+  background:linear-gradient(90deg,var(--neon-mag),var(--accent));
+  -webkit-background-clip:text;background-clip:text;color:transparent;text-shadow:none;
+}
+.hero h1 .nw{white-space:nowrap;}
+@keyframes h1-glitch{
+  0%,90%,100%{text-shadow:2px 0 var(--neon-mag),-2px 0 var(--accent);}
+  92%{text-shadow:-6px 0 var(--neon-mag),6px 0 var(--accent);}
+  94%{text-shadow:5px 0 var(--neon-mag),-5px 0 var(--accent);}
+}
+.btn-primary.btn-insert,.btn-primary.btn-go{
+  background:var(--neon-yel);color:var(--ink);
+  box-shadow:4px 4px 0 var(--neon-mag),0 0 22px rgba(246,255,0,.4);
+}
+.btn-primary.btn-insert:hover,.btn-primary.btn-go:hover{
+  background:#fbff6b;box-shadow:4px 4px 0 var(--neon-mag),0 0 28px rgba(246,255,0,.6);
+}
+.btn-insert{font-family:var(--font-pixel);font-size:11px;letter-spacing:.04em;}
+.hero-cta .btn-cyan{color:var(--accent);border-color:var(--accent);}
+.hero-cta .btn-mag{color:#ff7be8;border-color:rgba(255,46,166,.55);}
+.hero-term{margin:22px 0 0;display:flex;flex-wrap:wrap;gap:6px 10px;align-items:center;
+  font:14px/1.6 ui-monospace,Consolas,monospace;color:var(--muted);}
+.hero-term b{color:var(--neon-mag);font-weight:400;}
+.hero-term .blink{color:var(--accent);}
+
+/* 掌机：霓虹描边 + 青品红按键，屏幕仍显示真实运行截图 */
+.dmg-shell{
+  border-color:var(--neon-mag);
+  background:linear-gradient(165deg,#1d1244 0%,#0e0a24 55%,#150a2e 100%);
+  box-shadow:0 0 18px rgba(255,46,166,.6),0 0 80px rgba(255,46,166,.2),inset 0 0 30px rgba(0,240,255,.13);
+}
+.dmg-ab .a{background:var(--accent);color:var(--ink);}
+.dmg-logo{color:var(--neon-mag);text-shadow:0 0 12px rgba(255,46,166,.7);font-style:italic;}
+
+/* —— 成绩 HUD —— */
+.hud{position:relative;z-index:3;margin-top:-70px;padding:0 0 8px;}
+.hud-grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:20px;margin:0;}
+.hud-card{--c:#00f0ff;--g:rgba(0,240,255,.14);
+  min-width:0;padding:22px 22px 18px;background:rgba(15,12,34,.92);
+  border:1px solid #2d2360;border-top:2px solid var(--c);border-radius:4px;
+  box-shadow:0 0 26px var(--g);}
+.hud-card.c-mag{--c:#ff2ea6;--g:rgba(255,46,166,.14);}
+.hud-card.c-yel{--c:#f6ff00;--g:rgba(246,255,0,.1);}
+.hud-card dt{font-family:var(--font-pixel);font-size:clamp(14px,1.55vw,22px);line-height:1.3;white-space:nowrap;
+  color:var(--c);text-shadow:0 0 14px var(--c);margin:0 0 12px;}
+.hud-card dd{margin:0;font-size:15px;line-height:1.5;color:var(--fg);}
+.hud-card .hud-sub{margin-top:4px;font:12px ui-monospace,Consolas,monospace;color:var(--muted);}
+
+/* —— 游玩区：机型切换 + 卡带架 + 预览掌机 —— */
+.deck{display:flex;flex-wrap:wrap;gap:40px;align-items:flex-start;max-width:1040px;margin:0 auto 28px;}
+html:not(.js) .deck{display:none;}
+.noscript-links{max-width:560px;margin:0 auto 24px;line-height:2;}
+.deck-left{flex:1 1 380px;min-width:0;max-width:520px;display:flex;flex-direction:column;gap:18px;}
+.deck-tabs{display:flex;flex-wrap:wrap;gap:12px;}
+.deck-tab{font-family:var(--font-pixel);font-size:12px;min-height:48px;padding:0 22px;cursor:pointer;
+  background:transparent;color:var(--fg);border:1px solid var(--border-strong);
+  transition:background-color .08s ease-out,box-shadow .08s ease-out;}
+.deck-tab:hover{border-color:rgba(255,46,166,.6);}
+.deck-tab[aria-pressed="true"]{background:var(--neon-mag);color:var(--ink);border-color:var(--neon-mag);box-shadow:0 0 18px rgba(255,46,166,.6);}
+.shelf{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:12px;}
+.cart{display:flex;align-items:center;gap:16px;width:100%;min-height:64px;padding:12px 18px;text-align:left;cursor:pointer;
+  font:inherit;color:var(--fg);background:var(--surface);border:1px solid var(--border-strong);
+  transition:border-color .12s ease-out,background-color .12s ease-out;}
+.cart:hover{border-color:rgba(255,46,166,.6);}
+.cart[aria-pressed="true"]{border-color:var(--neon-mag);background:#1a0f3a;box-shadow:0 0 0 1px var(--neon-mag),0 0 22px rgba(255,46,166,.35);}
+.cart-n{flex:none;font-family:var(--font-pixel);font-size:11px;color:var(--accent);}
+.cart-t{flex:1 1 auto;min-width:0;display:flex;flex-direction:column;gap:4px;}
+.cart-t b{font-size:18px;line-height:1.35;}
+.cart-t small{font:12px ui-monospace,Consolas,monospace;color:var(--muted);}
+.cart svg{flex:none;color:var(--neon-mag);}
+
+.deck-right{flex:1 1 420px;min-width:0;display:flex;flex-direction:column;align-items:center;gap:20px;}
+.deck-console{
+  --ac:#00f0ff;--ag:rgba(0,240,255,.5);--ag2:rgba(0,240,255,.2);
+  width:100%;max-width:420px;box-sizing:border-box;padding:22px 24px;
+  border:2px solid var(--ac);border-radius:18px 18px 56px 18px;
+  background:linear-gradient(165deg,#1d1244 0%,#0e0a24 55%,#150a2e 100%);
+  box-shadow:0 0 20px var(--ag),0 0 90px var(--ag2),inset 0 0 30px rgba(0,240,255,.12);
+}
+.deck-console[data-mode="gba"]{--ac:#ff2ea6;--ag:rgba(255,46,166,.5);--ag2:rgba(255,46,166,.2);max-width:560px;}
+.dc-bezel{display:flex;flex-direction:column;gap:10px;padding:14px 18px 12px;background:#05040c;
+  border:1px solid rgba(0,240,255,.4);border-radius:10px 10px 32px 10px;}
+.dc-top{display:flex;justify-content:space-between;gap:8px;font-family:var(--font-pixel);font-size:7px;color:var(--muted);white-space:nowrap;overflow:hidden;}
+.dc-screen{position:relative;overflow:hidden;aspect-ratio:10/9;
+  display:flex;flex-direction:column;align-items:center;justify-content:center;gap:16px;padding:16px;text-align:center;
+  background-color:#020a12;
+  background-image:linear-gradient(rgba(0,240,255,.09) 1px,transparent 1px),linear-gradient(90deg,rgba(0,240,255,.09) 1px,transparent 1px);
+  background-size:8px 8px;
+  border:1px solid var(--ac);box-shadow:inset 0 0 18px var(--ag),0 0 24px var(--ag2);}
+.deck-console[data-mode="gba"] .dc-screen{aspect-ratio:3/2;}
+.screen-crt{position:absolute;inset:0;pointer-events:none;
+  background:repeating-linear-gradient(0deg,rgba(0,0,0,.28) 0 2px,transparent 2px 4px);}
+html.no-crt .screen-crt{display:none;}
+.dc-title{position:relative;margin:0;color:var(--ac);text-shadow:0 0 14px var(--ac);
+  font-family:var(--font-pixel);font-size:18px;line-height:1.6;overflow-wrap:anywhere;}
+.dc-title.is-cjk{font-family:var(--font-body);font-weight:900;font-size:38px;line-height:1.2;}
+.dc-sub{position:relative;margin:0;font:12px/1.6 ui-monospace,Consolas,monospace;color:#d6d1f0;}
+.dc-start{position:relative;margin:0;font-family:var(--font-pixel);font-size:10px;color:var(--neon-yel);}
+.dc-foot{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-top:16px;}
+.dc-logo{font-family:var(--font-pixel);font-size:14px;font-style:italic;color:var(--ac);text-shadow:0 0 12px var(--ac);}
+.dc-speaker{flex:none;width:54px;height:30px;transform:rotate(-24deg);border-radius:4px;
+  background:repeating-linear-gradient(90deg,var(--ag) 0 3px,transparent 3px 9px);}
+.deck-cta{display:flex;flex-wrap:wrap;align-items:center;justify-content:center;gap:12px 20px;}
+.deck-meta{font:12px ui-monospace,Consolas,monospace;color:var(--muted);}
+
+@media (max-width:900px){
+  .hud{margin-top:-44px;}
+  .hud-grid{grid-template-columns:repeat(2,minmax(0,1fr));gap:14px;}
+  .hud-card{padding:16px 14px 14px;}
+  .hud-card dd{font-size:13.5px;}
+}
+@media (max-width:860px){.hero{padding:56px 0 120px;}}
+@media (max-width:760px){
+  .hero{padding:40px 0 110px;}
+  .deck{gap:32px;}
+  .dc-title.is-cjk{font-size:32px;}
+}
+@media (prefers-reduced-motion:reduce){
+  .hero-floor i,.hero h1{animation:none;}
+}
 </style>
 </head>
 <body>
@@ -609,7 +763,7 @@ body::before{z-index:3;opacity:.17;}body::after{z-index:1;opacity:.06;}
       <li><a href="#tech">技术</a></li>
       <li><a href="#path">路线</a></li>
     </ul>
-    <div class="nav-tools"><button class="btn-mini" id="rain-toggle" type="button" aria-pressed="true" aria-label="切换背景代码雨">RAIN: ON</button><a href="./gba-cpu/web/">GBA 播放器 ↗</a></div>
+    <div class="nav-tools"><button class="btn-mini" id="rain-toggle" type="button" aria-pressed="true" aria-label="切换背景代码雨">RAIN: ON</button><button class="btn-mini" id="crt-toggle" type="button" aria-pressed="true" aria-label="切换 CRT 扫描线">CRT: ON</button><a href="./gba-cpu/web/">GBA 播放器 ↗</a></div>
   </nav>
 </header>
 
@@ -617,24 +771,17 @@ body::before{z-index:3;opacity:.17;}body::after{z-index:1;opacity:.06;}
 
   <!-- ========== 首页 ========== -->
   <section id="home" class="hero" data-od-id="hero">
+    <div class="hero-floor" aria-hidden="true"><i></i></div>
     <div class="container hero-grid">
       <div class="hero-copy">
         <p class="eyebrow reveal">RUST · WASM · GB / GBC / GBA EMULATOR</p>
-        <h1 class="reveal">用 Rust，从零写一台<br>GB · GBC · GBA 掌机内核。</h1>
+        <h1 class="reveal">用 Rust，从零写一台<br><span class="grad">GB · GBC · GBA</span> <span class="nw">掌机内核。</span></h1>
         <p class="hero-sub reveal">从 Python 写 CHIP-8 的取指循环开始，用 Rust 实现 Game Boy 的 CPU、逐周期画面、声音与卡带；接入 Game Boy Color 彩色图层与双倍速；再从 ARM/Thumb 指令起步做 Game Boy Advance。现在三个机型都能在浏览器里直接运行。</p>
         <div class="hero-cta reveal">
-          <a class="btn btn-primary" href="#play">
-            <svg width="13" height="13" viewBox="0 0 12 12" aria-hidden="true" shape-rendering="crispEdges"><path d="M2 1 L10 6 L2 11 Z" fill="currentColor"/></svg>
-            立即游玩
-          </a>
-          <a class="btn btn-ghost" href="./gba-cpu/web/">打开 GBA 播放器</a><a class="btn btn-ghost" href="#tech">技术与考卷</a>
+          <a class="btn btn-primary btn-insert" href="#play" aria-label="立即游玩：跳到游玩区">INSERT CARTRIDGE ▸</a>
+          <a class="btn btn-ghost btn-cyan" href="./gba-cpu/web/">GBA 播放器 ↗</a><a class="btn btn-ghost btn-mag" href="#tech">技术与考卷</a>
         </div>
-        <dl class="hero-stats reveal">
-          <div><dt>75/75</dt><dd>Blargg GB CPU 指令测试</dd></div>
-          <div><dt>24/24</dt><dd>Mealybug DMG 逐像素对比</dd></div>
-          <div><dt>23,040 px</dt><dd>cgb-acid2 GBC 彩色对齐</dd></div>
-          <div><dt>115 PASS</dt><dd>GBA 最近整套回归通过</dd></div>
-        </dl>
+        <p class="hero-term reveal"><b>$</b><span>cargo run --release --locked -- game.gb</span><span class="blink" aria-hidden="true">▮</span></p>
       </div>
 
       <figure class="dmg reveal" role="img" aria-label="用 CSS 绘制的赛博夜光 Game Boy 掌机，屏幕显示 2048 运行截图">
@@ -664,70 +811,77 @@ body::before{z-index:3;opacity:.17;}body::after{z-index:1;opacity:.06;}
     </div>
   </section>
 
+  <!-- ========== 实测数据条 ========== -->
+  <section class="hud" aria-label="实测成绩">
+    <div class="container">
+      <dl class="hud-grid">
+        <div class="hud-card c-cyan reveal"><dt>75/75</dt><dd>Blargg GB CPU 指令测试</dd><dd class="hud-sub">GB · SM83</dd></div>
+        <div class="hud-card c-mag reveal"><dt>24/24</dt><dd>Mealybug DMG 逐像素对比</dd><dd class="hud-sub">GB · PPU</dd></div>
+        <div class="hud-card c-yel reveal"><dt>23,040 px</dt><dd>cgb-acid2 GBC 彩色对齐</dd><dd class="hud-sub">GBC · CGB</dd></div>
+        <div class="hud-card c-cyan reveal"><dt>115 PASS</dt><dd>GBA 最近整套回归通过</dd><dd class="hud-sub">GBA · ARM7TDMI</dd></div>
+      </dl>
+    </div>
+  </section>
+
   <!-- ========== 游玩区 ========== -->
   <section id="play" class="section" data-od-id="play">
     <div class="container">
       <header class="section-head reveal">
         <p class="eyebrow">PLAY · 游玩区</p>
         <h2>插上卡带，开玩</h2>
-        <p class="section-sub">掌机屏幕里直接选游戏，点击目录项跳到对应播放器并自动启动。</p>
+        <p class="section-sub">先选机型和卡带，掌机屏幕会跟着切换；点「在播放器中打开」跳到对应播放器并自动启动。</p>
       </header>
 
-<div class="play-split">
-  <!-- 左：GB / GBC 掌机，屏幕显示 ROM 目录 -->
-  <div class="handheld reveal">
-    <div class="handheld-shell">
-      <div class="handheld-bezel">
-        <div class="handheld-bezel-top"><span>DOT MATRIX WITH STEREO SOUND</span></div>
-        <div class="handheld-screenrow">
-          <div class="handheld-battery"><span class="handheld-led"></span><b>BATTERY</b></div>
-          <div class="handheld-screen">
-            <div class="screen-title">SELECT CARTRIDGE</div>
-            <div class="rom-list">
-              <a class="rom-row" href="./emulator/index.html?game=adjustris"><span>Adjustris</span><span class="rom-arrow">▶</span></a>
-              <a class="rom-row" href="./emulator/index.html?game=2048"><span>2048</span><span class="rom-arrow">▶</span></a>
-              <a class="rom-row" href="./emulator/index.html?game=minesweep"><span>扫雷</span><span class="rom-arrow">▶</span></a>
-              <a class="rom-row" href="./emulator/index.html?game=tobu"><span>Tobu Tobu Girl</span><span class="rom-arrow">▶</span></a>
-              <a class="rom-row" href="./emulator/index.html?game=gigant_golf"><span>Gigant Golf</span><span class="rom-arrow">▶</span></a>
-              <a class="rom-row rom-load" href="./emulator/index.html">＋ 载入 ROM</a>
-            </div>
-          </div>
-        </div>
-      </div>
-      <p class="handheld-logo">RUSTBOY<small>™</small></p>
-      <div class="handheld-controls">
-        <div class="handheld-dpad" aria-hidden="true"></div>
-        <div class="handheld-ab" aria-hidden="true"><span>B</span><span class="a">A</span></div>
-      </div>
-      <span class="handheld-model">GB · GBC</span>
+<div class="deck" id="deck">
+  <div class="deck-left reveal">
+    <div class="deck-tabs" role="group" aria-label="选择机型">
+      <button class="deck-tab" type="button" data-mode="gb" aria-pressed="true">GB · GBC</button>
+      <button class="deck-tab" type="button" data-mode="gba" aria-pressed="false">GBA</button>
     </div>
+    <ul class="shelf" data-mode="gb" aria-label="GB / GBC 卡带">
+            <li><button class="cart" type="button" data-mode="gb" data-name="Adjustris" data-lic="CC0-1.0" data-title="ADJUSTRIS" data-href="./emulator/index.html?game=adjustris" aria-pressed="true"><span class="cart-n" aria-hidden="true">01</span><span class="cart-t"><b>Adjustris</b><small>CC0-1.0</small></span><svg aria-hidden="true" width="18" height="18" viewBox="0 0 18 18" shape-rendering="crispEdges"><path d="M4 2 L15 9 L4 16 Z" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/></svg></button></li>
+            <li><button class="cart" type="button" data-mode="gb" data-name="2048" data-lic="Zlib" data-title="2048" data-href="./emulator/index.html?game=2048" aria-pressed="false"><span class="cart-n" aria-hidden="true">02</span><span class="cart-t"><b>2048</b><small>Zlib</small></span><svg aria-hidden="true" width="18" height="18" viewBox="0 0 18 18" shape-rendering="crispEdges"><path d="M4 2 L15 9 L4 16 Z" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/></svg></button></li>
+            <li><button class="cart" type="button" data-mode="gb" data-name="扫雷" data-lic="GPL-3.0" data-title="扫雷" data-href="./emulator/index.html?game=minesweep" data-cjk="1" aria-pressed="false"><span class="cart-n" aria-hidden="true">03</span><span class="cart-t"><b>扫雷</b><small>GPL-3.0</small></span><svg aria-hidden="true" width="18" height="18" viewBox="0 0 18 18" shape-rendering="crispEdges"><path d="M4 2 L15 9 L4 16 Z" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/></svg></button></li>
+            <li><button class="cart" type="button" data-mode="gb" data-name="Tobu Tobu Girl" data-lic="代码 MIT · 素材 CC BY 4.0" data-title="TOBU TOBU GIRL" data-href="./emulator/index.html?game=tobu" aria-pressed="false"><span class="cart-n" aria-hidden="true">04</span><span class="cart-t"><b>Tobu Tobu Girl</b><small>代码 MIT · 素材 CC BY 4.0</small></span><svg aria-hidden="true" width="18" height="18" viewBox="0 0 18 18" shape-rendering="crispEdges"><path d="M4 2 L15 9 L4 16 Z" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/></svg></button></li>
+            <li><button class="cart" type="button" data-mode="gb" data-name="Gigant Golf" data-lic="代码 GPLv3 · 素材 CC BY-SA" data-title="GIGANT GOLF" data-href="./emulator/index.html?game=gigant_golf" aria-pressed="false"><span class="cart-n" aria-hidden="true">05</span><span class="cart-t"><b>Gigant Golf</b><small>代码 GPLv3 · 素材 CC BY-SA</small></span><svg aria-hidden="true" width="18" height="18" viewBox="0 0 18 18" shape-rendering="crispEdges"><path d="M4 2 L15 9 L4 16 Z" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/></svg></button></li>
+            <li><button class="cart" type="button" data-mode="gb" data-name="＋ 载入我的 ROM" data-lic=".gb / .gbc · 自备合法文件" data-title="DROP ROM" data-href="./emulator/index.html" aria-pressed="false"><span class="cart-n" aria-hidden="true">06</span><span class="cart-t"><b>＋ 载入我的 ROM</b><small>.gb / .gbc · 自备合法文件</small></span><svg aria-hidden="true" width="18" height="18" viewBox="0 0 18 18" shape-rendering="crispEdges"><path d="M4 2 L15 9 L4 16 Z" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/></svg></button></li>
+    </ul>
+    <ul class="shelf" data-mode="gba" aria-label="GBA 卡带" hidden>
+            <li><button class="cart" type="button" data-mode="gba" data-name="＋ 载入 .gba ROM" data-lic="自备合法文件" data-title="DROP .GBA" data-href="./gba-cpu/web/" aria-pressed="true"><span class="cart-n" aria-hidden="true">01</span><span class="cart-t"><b>＋ 载入 .gba ROM</b><small>自备合法文件</small></span><svg aria-hidden="true" width="18" height="18" viewBox="0 0 18 18" shape-rendering="crispEdges"><path d="M4 2 L15 9 L4 16 Z" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/></svg></button></li>
+    </ul>
   </div>
 
-  <!-- 右：GBA 掌机，屏幕显示载入 ROM -->
-  <div class="handheld handheld-gba reveal">
-    <div class="handheld-shell">
-      <div class="handheld-bezel">
-        <div class="handheld-bezel-top"><span>GAME BOY ADVANCE</span></div>
-        <div class="handheld-screenrow">
-          <div class="handheld-battery"><span class="handheld-led"></span><b>POWER</b></div>
-          <div class="handheld-screen">
-            <div class="screen-title">SELECT CARTRIDGE</div>
-            <div class="rom-list">
-              <a class="rom-row rom-load" href="./gba-cpu/web/">＋ 载入 .gba ROM</a>
-              <a class="rom-row" href="./gba-cpu/web/">打开 GBA 播放器</a>
-            </div>
-          </div>
+  <div class="deck-right reveal">
+    <div class="deck-console" id="deck-console" data-mode="gb">
+      <div class="dc-bezel">
+        <div class="dc-top" aria-hidden="true"><span id="dc-tag">DOT MATRIX WITH STEREO SOUND</span><span>● BATTERY</span></div>
+        <div class="dc-screen" aria-live="polite">
+          <i class="screen-crt" aria-hidden="true"></i>
+          <p class="dc-title" id="dc-title">ADJUSTRIS</p>
+          <p class="dc-sub" id="dc-sub">GB · GBC PLAYER · CC0-1.0</p>
+          <p class="dc-start blink" aria-hidden="true">▶ PRESS START</p>
         </div>
       </div>
-      <p class="handheld-logo">RUSTBOY<small>ADVANCE</small></p>
-      <div class="handheld-controls">
-        <div class="handheld-dpad" aria-hidden="true"></div>
-        <div class="handheld-ab" aria-hidden="true"><span>B</span><span class="a">A</span></div>
-      </div>
-      <span class="handheld-model">GBA</span>
+      <div class="dc-foot" aria-hidden="true"><span class="dc-logo" id="dc-logo">RUSTBOY</span><i class="dc-speaker"></i></div>
+    </div>
+    <div class="deck-cta">
+      <a class="btn btn-primary btn-go" id="deck-go" href="./emulator/index.html?game=adjustris">▶ 在播放器中打开</a>
+      <span class="deck-meta" id="deck-meta">Adjustris · CC0-1.0</span>
     </div>
   </div>
 </div>
+<noscript>
+  <ul class="noscript-links">
+    <li><a href="./emulator/index.html?game=adjustris">Adjustris</a></li>
+    <li><a href="./emulator/index.html?game=2048">2048</a></li>
+    <li><a href="./emulator/index.html?game=minesweep">扫雷</a></li>
+    <li><a href="./emulator/index.html?game=tobu">Tobu Tobu Girl</a></li>
+    <li><a href="./emulator/index.html?game=gigant_golf">Gigant Golf</a></li>
+    <li><a href="./emulator/index.html">载入我的 GB / GBC ROM</a></li>
+    <li><a href="./gba-cpu/web/">载入 .gba ROM（GBA 播放器）</a></li>
+  </ul>
+</noscript>
+
 
       <p class="play-note">GB / GBC 键盘：方向键移动 · X=A · Z=B · Enter=Start（与模拟器页内说明一致）；手机端会自动显示十字键与 A/B/S 按钮，也可点「全屏」游玩。</p>
 
@@ -901,6 +1055,81 @@ cargo test --locked --manifest-path gba-cpu/Cargo.toml</code></pre><div class="d
   document.addEventListener('visibilitychange', sync);
   motion.addEventListener('change', sync);
   resize();
+})();
+</script>
+<script>
+/* 首屏与游玩区交互：CRT 开关、机型切换、卡带选择。与模拟器逻辑无关，仅更新预览并设置跳转链接。 */
+(function () {
+  'use strict';
+  var root = document.documentElement;
+
+  var crt = document.getElementById('crt-toggle');
+  if (crt) {
+    var crtOn = true;
+    try { crtOn = localStorage.getItem('rustboy-crt') !== 'off'; } catch (_) { /* 隐私模式下使用默认值 */ }
+    var syncCrt = function () {
+      root.classList.toggle('no-crt', !crtOn);
+      crt.textContent = 'CRT: ' + (crtOn ? 'ON' : 'OFF');
+      crt.setAttribute('aria-pressed', String(crtOn));
+    };
+    crt.addEventListener('click', function () {
+      crtOn = !crtOn;
+      try { localStorage.setItem('rustboy-crt', crtOn ? 'on' : 'off'); } catch (_) { /* 存储不可用时仍可切换 */ }
+      syncCrt();
+    });
+    syncCrt();
+  }
+
+  var deck = document.getElementById('deck');
+  if (!deck) { return; }
+  var consoleEl = document.getElementById('deck-console');
+  var els = {
+    tag: document.getElementById('dc-tag'), logo: document.getElementById('dc-logo'),
+    title: document.getElementById('dc-title'), sub: document.getElementById('dc-sub'),
+    go: document.getElementById('deck-go'), meta: document.getElementById('deck-meta')
+  };
+  var modes = {
+    gb:  { tag: 'DOT MATRIX WITH STEREO SOUND', logo: 'RUSTBOY',         player: 'GB · GBC PLAYER' },
+    gba: { tag: 'GAME BOY ADVANCE',             logo: 'RUSTBOY ADVANCE', player: 'GBA PLAYER' }
+  };
+  var mode = 'gb';
+  var chosen = {};
+
+  function carts(m) { return Array.prototype.slice.call(deck.querySelectorAll('.cart[data-mode="' + m + '"]')); }
+
+  function select(btn) {
+    var m = btn.getAttribute('data-mode');
+    carts(m).forEach(function (c) { c.setAttribute('aria-pressed', String(c === btn)); });
+    chosen[m] = btn;
+    var d = btn.dataset;
+    els.title.textContent = d.title;
+    els.title.classList.toggle('is-cjk', d.cjk === '1');
+    els.sub.textContent = modes[m].player + ' · ' + d.lic;
+    els.go.setAttribute('href', d.href);
+    els.meta.textContent = d.name + ' · ' + d.lic;
+  }
+
+  function setMode(m) {
+    mode = m;
+    consoleEl.setAttribute('data-mode', m);
+    els.tag.textContent = modes[m].tag;
+    els.logo.textContent = modes[m].logo;
+    Array.prototype.forEach.call(deck.querySelectorAll('.deck-tab'), function (t) {
+      t.setAttribute('aria-pressed', String(t.getAttribute('data-mode') === m));
+    });
+    Array.prototype.forEach.call(deck.querySelectorAll('.shelf'), function (s) {
+      s.hidden = s.getAttribute('data-mode') !== m;
+    });
+    select(chosen[m] || carts(m)[0]);
+  }
+
+  deck.addEventListener('click', function (e) {
+    var tab = e.target.closest('.deck-tab');
+    if (tab) { setMode(tab.getAttribute('data-mode')); return; }
+    var cart = e.target.closest('.cart');
+    if (cart) { select(cart); }
+  });
+  setMode(mode);
 })();
 </script>
 </body>
